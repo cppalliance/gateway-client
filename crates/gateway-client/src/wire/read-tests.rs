@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::*;
+use super::super::*;
 use crate::error::ErrorKind;
 use crate::reply::Outcome;
+use crate::transport::tests::{sse_body, sse_events};
 
 /// A chunk source over canned chunks; it never pends, so the tests need
 /// no executor.
@@ -26,13 +27,9 @@ impl Canned {
                 .collect(),
         )
     }
-}
 
-impl ChunkSource for Canned {
-    type Chunk = Vec<u8>;
-
-    fn next_chunk(&mut self) -> impl Future<Output = Result<Option<Self::Chunk>, Error>> + Send {
-        std::future::ready(self.0.pop_front().transpose())
+    fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        self.0.pop_front().transpose()
     }
 }
 
@@ -47,16 +44,6 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-fn sse(chunks: &[serde_json::Value]) -> String {
-    let mut body = String::new();
-    for chunk in chunks {
-        body.push_str("data: ");
-        body.push_str(&chunk.to_string());
-        body.push_str("\n\n");
-    }
-    body
-}
-
 fn text_chunk(text: &str) -> serde_json::Value {
     json!({ "choices": [{ "index": 0, "delta": { "content": text } }] })
 }
@@ -64,8 +51,13 @@ fn text_chunk(text: &str) -> serde_json::Value {
 #[test]
 fn read_body_capped_refuses_an_advertised_oversize_length_before_reading() {
     let mut source = Canned::of(&["never read"]);
-    let err = block_on(read_body_capped(&mut source, Some(100), 8))
-        .expect_err("an advertised length over the cap is refused");
+    let err = block_on(read_body_capped(
+        async || source.next_chunk(),
+        Some(100),
+        8,
+        "response body",
+    ))
+    .expect_err("an advertised length over the cap is refused");
     assert_eq!(err.kind, ErrorKind::MalformedResponse);
     assert_eq!(
         err.to_string(),
@@ -79,8 +71,13 @@ response body of 100 bytes exceeds the 8-byte limit"
 #[test]
 fn read_body_capped_refuses_streamed_chunks_over_the_cap() {
     let mut source = Canned::of(&["12345", "6789"]);
-    let err = block_on(read_body_capped(&mut source, None, 8))
-        .expect_err("chunks past the cap are refused");
+    let err = block_on(read_body_capped(
+        async || source.next_chunk(),
+        None,
+        8,
+        "response body",
+    ))
+    .expect_err("chunks past the cap are refused");
     assert_eq!(err.kind, ErrorKind::MalformedResponse);
     assert_eq!(
         err.to_string(),
@@ -92,20 +89,24 @@ response body exceeds the 8-byte limit"
 #[test]
 fn read_body_capped_returns_a_body_within_the_cap() {
     let mut source = Canned::of(&["12345", "678"]);
-    let body = block_on(read_body_capped(&mut source, Some(8), 8)).expect("within the cap");
+    let body = block_on(read_body_capped(
+        async || source.next_chunk(),
+        Some(8),
+        8,
+        "response body",
+    ))
+    .expect("within the cap");
     assert_eq!(body, b"12345678");
 }
 
 #[test]
 fn read_completion_stream_reassembles_the_turn_and_times_it_on_the_injected_clock() {
-    let body = sse(&[
+    let body = sse_body(&[
         json!({ "choices": [{ "index": 0, "delta": { "role": "assistant" } }] }),
         text_chunk("hel"),
         text_chunk("lo"),
         json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] }),
-        json!("[DONE]"),
-    ])
-    .replace("data: \"[DONE]\"", "data: [DONE]");
+    ]);
     let (head, tail) = body.split_at(body.len() / 2);
     let mut source = Canned::of(&[head, tail]);
     let started = Instant::now();
@@ -118,7 +119,7 @@ fn read_completion_stream_reassembles_the_turn_and_times_it_on_the_injected_cloc
     };
     let seen = std::cell::RefCell::new(Vec::new());
     let completion = block_on(read_completion_stream(
-        &mut source,
+        async || source.next_chunk(),
         json!({ "model": "m" }),
         1024,
         |delta| seen.borrow_mut().push(delta),
@@ -155,11 +156,11 @@ fn read_completion_stream_labels_the_completion_with_the_model_its_request_named
                 chunk["model"] = json!(model);
             }
         }
-        let body = sse(&chunks) + "data: [DONE]\n\n";
+        let body = sse_body(&chunks);
         let mut source = Canned::of(&[&body]);
         let started = Instant::now();
         let completion = block_on(read_completion_stream(
-            &mut source,
+            async || source.next_chunk(),
             json!({ "model": "routed-to" }),
             1024,
             |_| {},
@@ -184,15 +185,13 @@ fn read_completion_stream_labels_the_completion_with_the_model_its_request_named
 
 #[test]
 fn read_completion_stream_rounds_timings_to_microseconds_for_the_log() {
-    let body = sse(&[
+    let body = sse_body(&[
         text_chunk("a"),
         text_chunk("b"),
         text_chunk("c"),
         text_chunk("d"),
         json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] }),
-        json!("[DONE]"),
-    ])
-    .replace("data: \"[DONE]\"", "data: [DONE]");
+    ]);
     let (head, tail) = body.split_at(body.len() / 2);
     let mut source = Canned::of(&[head, tail]);
     let started = Instant::now();
@@ -213,7 +212,7 @@ fn read_completion_stream_rounds_timings_to_microseconds_for_the_log() {
         }
     };
     let completion = block_on(read_completion_stream(
-        &mut source,
+        async || source.next_chunk(),
         json!({ "model": "m" }),
         1024,
         |_| {},
@@ -233,11 +232,11 @@ fn read_completion_stream_rounds_timings_to_microseconds_for_the_log() {
 
 #[test]
 fn read_completion_stream_refuses_a_stream_over_the_byte_cap() {
-    let body = sse(&[text_chunk("a long reply")]);
+    let body = sse_events(&[text_chunk("a long reply")]);
     let mut source = Canned::of(&[&body]);
     let started = Instant::now();
     let err = block_on(read_completion_stream(
-        &mut source,
+        async || source.next_chunk(),
         json!({}),
         8,
         |_| {},
@@ -255,11 +254,11 @@ response stream exceeds the 8-byte limit"
 
 #[test]
 fn read_completion_stream_refuses_a_stream_without_the_sentinel() {
-    let body = sse(&[text_chunk("half")]);
+    let body = sse_events(&[text_chunk("half")]);
     let mut source = Canned::of(&[&body]);
     let started = Instant::now();
     let err = block_on(read_completion_stream(
-        &mut source,
+        async || source.next_chunk(),
         json!({}),
         1024,
         |_| {},
@@ -282,12 +281,12 @@ fn read_completion_stream_returns_the_source_failure_as_is() {
         &std::io::Error::new(std::io::ErrorKind::TimedOut, "deadline"),
     );
     let mut source = Canned(VecDeque::from([
-        Ok(sse(&[text_chunk("par")]).into_bytes()),
+        Ok(sse_events(&[text_chunk("par")]).into_bytes()),
         Err(timed_out.clone()),
     ]));
     let started = Instant::now();
     let err = block_on(read_completion_stream(
-        &mut source,
+        async || source.next_chunk(),
         json!({}),
         1024,
         |_| {},

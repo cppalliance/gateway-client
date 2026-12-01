@@ -2,7 +2,7 @@
 //! path of [`Gateway`].
 
 use super::*;
-use crate::error::ErrorKind;
+use crate::transport::tests::assert_setup_error;
 
 /// A lookup that answers from a fixed list of variables, so no test touches
 /// the process environment.
@@ -26,16 +26,6 @@ fn find_from(pairs: &[(&str, &str)]) -> Result<Gateway, Error> {
     from_lookup(DEFAULT_URL_VAR, DEFAULT_KEY_VAR, lookup_from(pairs))
 }
 
-/// Asserts `error` is a setup error for `reason`, naming `variable` when one
-/// is given, whose prose is its message.
-#[track_caller]
-fn assert_setup_error(error: &Error, reason: &str, variable: Option<&str>) {
-    assert_eq!(error.kind, ErrorKind::InvalidConfig, "{error:?}");
-    assert_eq!(error.reason, Some(reason), "{error:?}");
-    assert_eq!(error.name.as_deref(), variable, "{error:?}");
-    assert_eq!(error.summary, error.message, "{error:?}");
-}
-
 #[test]
 fn the_default_variable_names_are_the_runvil_ones() {
     assert_eq!(DEFAULT_URL_VAR, "RUNVIL_GATEWAY_URL");
@@ -46,7 +36,7 @@ fn the_default_variable_names_are_the_runvil_ones() {
 fn from_env_surfaces_non_unicode_value_instead_of_dropping_it() {
     let err = from_lookup(DEFAULT_URL_VAR, DEFAULT_KEY_VAR, |name| {
         if name == "RUNVIL_GATEWAY_URL" {
-            Err(crate::config::make_invalid_env_error(name))
+            Err(make_invalid_env_error(name))
         } else {
             Ok(Some("tok".to_owned()))
         }
@@ -192,6 +182,7 @@ fn the_debug_form_of_a_gateway_never_shows_its_key() {
 #[cfg(feature = "discovery")]
 mod discovery {
     use super::*;
+    use crate::error::ErrorKind;
 
     /// The pinned copy of the Gateway's contract fixture.
     const FIXTURE: &str = include_str!("../tests/fixtures/gateway.json");

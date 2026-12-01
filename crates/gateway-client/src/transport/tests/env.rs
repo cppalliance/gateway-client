@@ -2,17 +2,7 @@
 
 use super::*;
 use crate::error::ErrorKind;
-use crate::message::{Message, Role};
-
-/// Asserts `error` is a setup error for `reason`, naming `variable` when one
-/// is given, whose prose is its message.
-#[track_caller]
-fn assert_setup_error(error: &Error, reason: &str, variable: Option<&str>) {
-    assert_eq!(error.kind, ErrorKind::InvalidConfig, "{error:?}");
-    assert_eq!(error.reason, Some(reason), "{error:?}");
-    assert_eq!(error.name.as_deref(), variable, "{error:?}");
-    assert_eq!(error.summary, error.message, "{error:?}");
-}
+use crate::request::{Message, Role};
 
 /// Spawns a gateway that records the `Authorization` header of each
 /// completion request (as `Some(value)` or `None`) and answers a minimal
@@ -46,12 +36,7 @@ async fn spawn_auth_capturing_gateway() -> (
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    (format!("http://{addr}/v1"), captured)
+    (serve(app).await, captured)
 }
 
 #[tokio::test]
@@ -155,15 +140,81 @@ fn secret_string_construction_rejects_an_empty_credential() {
     assert!(SecretString::new("tok").is_ok());
 }
 
+const INVALID_ENDPOINTS: &[(&str, &str, &str)] = &[
+    ("non-http", "ftp://example.com/v1", "gateway URL must"),
+    ("not a URL", "not-a-url", "gateway URL"),
+    ("missing host", "http://", "gateway URL"),
+    ("empty", "", "gateway URL"),
+    ("user+pass", "http://user:pass@host/v1", "gateway URL must"),
+    ("user only", "http://user@host/v1", "gateway URL must"),
+    ("query", "http://host/v1?token=leak", "gateway URL must"),
+    ("fragment", "http://host/v1#frag", "gateway URL must"),
+];
+
+const VALID_ENDPOINTS: &[(&str, &str, &str, bool)] = &[
+    (
+        "http slash",
+        "http://host:8080/v1/",
+        "http://host:8080/v1",
+        false,
+    ),
+    (
+        "https slash",
+        "https://example.com/v1/",
+        "https://example.com/v1",
+        false,
+    ),
+    (
+        "https clean",
+        "https://example.com/v1",
+        "https://example.com/v1",
+        false,
+    ),
+    (
+        "padded loopback",
+        "  http://127.0.0.1:8081/v1/  ",
+        "http://127.0.0.1:8081/v1",
+        true,
+    ),
+    (
+        "ipv6 loopback",
+        "http://[::1]:8081/v1/",
+        "http://[::1]:8081/v1",
+        true,
+    ),
+];
+
+const SECRET_LEAK_URLS: &[(&str, &str)] = &[
+    ("malformed", "not a url hunter2"),
+    ("ftp creds", "ftp://alice:hunter2@host/v1"),
+    ("http creds", "http://alice:hunter2@host/v1"),
+    ("query", "http://host/v1?token=hunter2"),
+    ("fragment", "http://host/v1#hunter2"),
+];
+
 #[test]
-fn gateway_endpoint_rejects_non_http_schemes_and_missing_host() {
-    for url in ["ftp://example.com/v1", "not-a-url", "http://", ""] {
-        let error = GatewayEndpoint::new(url).expect_err("invalid endpoint must be rejected");
+fn gateway_endpoint_rejects_invalid_urls() {
+    for &(label, url, prefix) in INVALID_ENDPOINTS {
+        let error = GatewayEndpoint::new(url).expect_err(label);
+        assert_setup_error(&error, "invalid_config", None);
         assert!(
-            error.to_string().starts_with("gateway URL"),
-            "the message names the rule that failed: {error}"
+            error.to_string().starts_with(prefix),
+            "{label}: the message names the rule that failed: {error}"
         );
-        assert!(!error.to_string().contains("missing environment variable"));
+        assert!(
+            !error.to_string().contains("missing environment variable"),
+            "{label}: {error}"
+        );
+    }
+}
+
+#[test]
+fn gateway_endpoint_normalizes_valid_urls() {
+    for &(label, input, expected_url, expected_loopback) in VALID_ENDPOINTS {
+        let endpoint = GatewayEndpoint::new(input)
+            .unwrap_or_else(|error| panic!("{label}: expected valid endpoint, got {error:?}"));
+        assert_eq!(endpoint.url(), expected_url, "{label}");
+        assert_eq!(endpoint.is_loopback(), expected_loopback, "{label}");
     }
 }
 
@@ -182,52 +233,13 @@ fn gateway_endpoint_keeps_the_url_parse_cause_in_its_message() {
 
 #[test]
 fn constructor_errors_do_not_leak_secrets() {
-    for url in [
-        "not a url hunter2",
-        "ftp://alice:hunter2@host/v1",
-        "http://alice:hunter2@host/v1",
-        "http://host/v1?token=hunter2",
-        "http://host/v1#hunter2",
-    ] {
-        let error = GatewayEndpoint::new(url).expect_err("invalid endpoint must be rejected");
+    for &(label, url) in SECRET_LEAK_URLS {
+        let error = GatewayEndpoint::new(url).expect_err(label);
         for rendered in [error.to_string(), format!("{error:?}")] {
             assert!(
                 !rendered.contains("hunter2") && !rendered.contains("alice"),
-                "the rejected URL must not be echoed into diagnostics: {rendered}"
+                "{label}: the rejected URL must not be echoed into diagnostics: {rendered}"
             );
         }
     }
-}
-
-#[test]
-fn gateway_endpoint_rejects_credentials_query_and_fragment() {
-    // F12: the strict URL parse rejects embedded credentials and the
-    // query/fragment ambiguity a hand-rolled prefix scan let through.
-    for url in [
-        "http://user:pass@host/v1",
-        "http://user@host/v1",
-        "http://host/v1?token=leak",
-        "http://host/v1#frag",
-    ] {
-        let error = GatewayEndpoint::new(url).expect_err("invalid endpoint must be rejected");
-        assert!(
-            error.to_string().starts_with("gateway URL must"),
-            "the message names the rule that failed: {error}"
-        );
-        assert!(!error.to_string().contains("missing environment variable"));
-    }
-    // A clean http(s) API root is still accepted and normalized.
-    assert_eq!(
-        GatewayEndpoint::new("http://host:8080/v1/")
-            .expect("clean URL")
-            .url(),
-        "http://host:8080/v1"
-    );
-}
-
-#[test]
-fn gateway_endpoint_trims_trailing_slash_and_keeps_valid_urls() {
-    let endpoint = GatewayEndpoint::new("https://gateway.example.com/v1/")
-        .expect("a well-formed https URL is accepted");
-    assert_eq!(endpoint.url(), "https://gateway.example.com/v1");
 }

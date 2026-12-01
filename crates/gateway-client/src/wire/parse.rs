@@ -27,7 +27,6 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::error::Error;
-use crate::failure::make_malformed_error;
 use crate::reply::{Outcome, ToolCall, Usage};
 
 /// A parsed assistant turn: outcome plus payload-free metadata.
@@ -41,65 +40,6 @@ pub(super) struct NormalizedTurn {
     pub(super) reasoning_content: Option<String>,
 }
 
-/// The shared per-turn context extracted from a chat-completions body: the
-/// first choice's `message`, `finish_reason`, and reasoning side channel.
-struct TurnContext<'a> {
-    /// The first choice's `message` object.
-    message: &'a Value,
-    /// The choice's `finish_reason`, when the backend supplied a string one.
-    finish_reason: Option<String>,
-    /// Reasoning side-channel text, never promoted into the answer.
-    reasoning_content: Option<String>,
-}
-
-/// Extracts and shape-validates the first choice's per-turn context.
-///
-/// # Errors
-/// Returns a `MalformedResponse`-kind failure when `choices` is missing or not a
-/// non-empty array of objects, `finish_reason` is a present non-string,
-/// `message` is missing or not an object, or a reasoning field has the wrong
-/// type.
-fn turn_context(body: &Value) -> Result<TurnContext<'_>, Error> {
-    let choices = match body.get("choices") {
-        None => return Err(make_malformed_error("no choices in response")),
-        Some(Value::Array(choices)) => choices,
-        Some(_) => {
-            return Err(make_malformed_error(
-                "`choices` was present but not an array",
-            ));
-        }
-    };
-    let choice = choices
-        .first()
-        .ok_or_else(|| make_malformed_error("response had zero choices"))?;
-    if !choice.is_object() {
-        return Err(make_malformed_error("`choices[0]` was not an object"));
-    }
-    let finish_reason = match choice.get("finish_reason") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(reason)) => Some(reason.clone()),
-        Some(_) => {
-            return Err(make_malformed_error(
-                "`finish_reason` was present but not a string",
-            ));
-        }
-    };
-    let message = choice
-        .get("message")
-        .ok_or_else(|| make_malformed_error("choice had no message"))?;
-    if !message.is_object() {
-        return Err(make_malformed_error(
-            "`message` was present but not an object",
-        ));
-    }
-    let reasoning_content = extract_reasoning(message)?;
-    Ok(TurnContext {
-        message,
-        finish_reason,
-        reasoning_content,
-    })
-}
-
 /// Turns a chat-completions response body into a [`NormalizedTurn`].
 ///
 /// # Errors
@@ -107,11 +47,35 @@ fn turn_context(body: &Value) -> Result<TurnContext<'_>, Error> {
 /// choice shape, and an `EmptyReply`-kind one when the choice has neither
 /// non-empty tool calls nor non-empty text.
 pub(super) fn normalize(body: &Value) -> Result<NormalizedTurn, Error> {
-    let TurnContext {
-        message,
-        finish_reason,
-        reasoning_content,
-    } = turn_context(body)?;
+    let choices = match body.get("choices") {
+        None => return Err(Error::malformed("no choices in response")),
+        Some(Value::Array(choices)) => choices,
+        Some(_) => {
+            return Err(Error::malformed("`choices` was present but not an array"));
+        }
+    };
+    let choice = choices
+        .first()
+        .ok_or_else(|| Error::malformed("response had zero choices"))?;
+    if !choice.is_object() {
+        return Err(Error::malformed("`choices[0]` was not an object"));
+    }
+    let finish_reason = match choice.get("finish_reason") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(reason)) => Some(reason.clone()),
+        Some(_) => {
+            return Err(Error::malformed(
+                "`finish_reason` was present but not a string",
+            ));
+        }
+    };
+    let message = choice
+        .get("message")
+        .ok_or_else(|| Error::malformed("choice had no message"))?;
+    if !message.is_object() {
+        return Err(Error::malformed("`message` was present but not an object"));
+    }
+    let reasoning_content = extract_reasoning(message)?;
 
     // `tool_calls`, when present, must be an array; a present non-array is a
     // malformed shape, not an absence.
@@ -119,7 +83,7 @@ pub(super) fn normalize(body: &Value) -> Result<NormalizedTurn, Error> {
         None | Some(Value::Null) => None,
         Some(Value::Array(calls)) => Some(calls),
         Some(_) => {
-            return Err(make_malformed_error(
+            return Err(Error::malformed(
                 "`tool_calls` was present but not an array",
             ));
         }
@@ -139,16 +103,14 @@ pub(super) fn normalize(body: &Value) -> Result<NormalizedTurn, Error> {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) => Some(text.as_str()),
         Some(_) => {
-            return Err(make_malformed_error(
-                "`content` was present but not a string",
-            ));
+            return Err(Error::malformed("`content` was present but not a string"));
         }
     };
     // Whitespace-only content is not a product; classify with `trim`, but
     // preserve the original nonblank payload verbatim.
     if let Some(text) = content.filter(|text| !text.trim().is_empty()) {
         return Ok(NormalizedTurn {
-            outcome: Outcome::Text(text.to_string()),
+            outcome: Outcome::Text(text.to_owned()),
             finish_reason,
             reasoning_content,
         });
@@ -173,7 +135,7 @@ fn parse_openai_tool_calls(raw_calls: &[Value]) -> Result<Vec<ToolCall>, Error> 
     let mut calls = Vec::with_capacity(raw_calls.len());
     for raw in raw_calls {
         if !raw.is_object() {
-            return Err(make_malformed_error("tool call was not an object"));
+            return Err(Error::malformed("tool call was not an object"));
         }
         // `type` must be present and name a function call: the OpenAI protocol
         // invariant requires `"type": "function"`, so a missing, null,
@@ -181,7 +143,7 @@ fn parse_openai_tool_calls(raw_calls: &[Value]) -> Result<Vec<ToolCall>, Error> 
         match raw.get("type") {
             Some(Value::String(kind)) if kind == "function" => {}
             _ => {
-                return Err(make_malformed_error(
+                return Err(Error::malformed(
                     "tool call `type` must be the string \"function\"",
                 ));
             }
@@ -189,35 +151,31 @@ fn parse_openai_tool_calls(raw_calls: &[Value]) -> Result<Vec<ToolCall>, Error> 
         let id = raw
             .get("id")
             .and_then(Value::as_str)
-            .ok_or_else(|| make_malformed_error("tool call had no string id"))?;
+            .ok_or_else(|| Error::malformed("tool call had no string id"))?;
         let function = raw
             .get("function")
-            .ok_or_else(|| make_malformed_error("tool call had no function"))?;
+            .ok_or_else(|| Error::malformed("tool call had no function"))?;
         if !function.is_object() {
-            return Err(make_malformed_error(
-                "tool call `function` was not an object",
-            ));
+            return Err(Error::malformed("tool call `function` was not an object"));
         }
         let name = function
             .get("name")
             .and_then(Value::as_str)
-            .ok_or_else(|| make_malformed_error("tool call had no string name"))?;
+            .ok_or_else(|| Error::malformed("tool call had no string name"))?;
         // OpenAI encodes `function.arguments` as a JSON string. It must be
         // present, a string, and valid JSON; missing, null, non-string, and
         // invalid-JSON values are all rejected rather than coerced.
         let arguments = match function.get("arguments") {
             Some(Value::String(raw_args)) => {
                 serde_json::from_str::<Value>(raw_args).map_err(|error| {
-                    make_malformed_error(format!(
-                        "tool call arguments were not valid JSON: {error}"
-                    ))
+                    Error::malformed(format!("tool call arguments were not valid JSON: {error}"))
                 })?
             }
             None | Some(Value::Null) => {
-                return Err(make_malformed_error("tool call arguments were missing"));
+                return Err(Error::malformed("tool call arguments were missing"));
             }
             Some(_) => {
-                return Err(make_malformed_error(
+                return Err(Error::malformed(
                     "tool call arguments were not a JSON-encoded string",
                 ));
             }
@@ -245,7 +203,7 @@ fn extract_reasoning(message: &Value) -> Result<Option<String>, Error> {
                 }
             }
             Some(_) => {
-                return Err(make_malformed_error(format!(
+                return Err(Error::malformed(format!(
                     "`{key}` reasoning field was present but not a string"
                 )));
             }
@@ -277,25 +235,12 @@ pub(super) struct ResponseMetadata {
 /// An absent or JSON-null section is `None` with no complaint; a present
 /// section that does not parse degrades to `None` with a diagnostic naming
 /// the section, so a backend with a broken usage section still completes the
-/// call.
+/// call. Every backend that speaks this protocol names the model in its
+/// response, so a missing or non-string `model` records an empty string and a
+/// diagnostic without failing the call.
 pub(super) fn response_metadata(body: &Value) -> ResponseMetadata {
     let mut diagnostics = Vec::new();
-    ResponseMetadata {
-        model: parse_model(body, &mut diagnostics),
-        usage: parse_section(body, "usage", parse_usage, &mut diagnostics),
-        diagnostics,
-    }
-}
-
-/// The serving model from the body's top-level `model` field.
-///
-/// Every backend that speaks this protocol names the model in its response,
-/// so a missing or non-string value is anomalous: it records an empty
-/// string and a diagnostic, never fails the call. The stream's finish
-/// labels the completion with the model the request named either way, so
-/// the diagnostic says the label came from the request.
-fn parse_model(body: &Value, diagnostics: &mut Vec<String>) -> String {
-    if let Some(Value::String(model)) = body.get("model") {
+    let model = if let Some(Value::String(model)) = body.get("model") {
         model.clone()
     } else {
         diagnostics.push(
@@ -303,31 +248,37 @@ fn parse_model(body: &Value, diagnostics: &mut Vec<String>) -> String {
                 .to_owned(),
         );
         String::new()
-    }
-}
-
-/// Parses one top-level metadata section leniently.
-///
-/// Absent or JSON-null is `None` silently - a server may send no `usage`, and
-/// that is not a defect. A present section that fails `parse` degrades to
-/// `None` with a diagnostic naming the section and the parse failure.
-fn parse_section<T>(
-    body: &Value,
-    key: &str,
-    parse: impl FnOnce(&Value) -> Result<T, serde_json::Error>,
-    diagnostics: &mut Vec<String>,
-) -> Option<T> {
-    match body.get(key) {
+    };
+    let usage = match body.get("usage") {
         None | Some(Value::Null) => None,
-        Some(value) => match parse(value) {
-            Ok(parsed) => Some(parsed),
+        Some(value) => match WireUsage::deserialize(value) {
+            Ok(wire) => Some(
+                Usage::new(
+                    wire.prompt_tokens,
+                    wire.completion_tokens,
+                    wire.total_tokens,
+                )
+                .with_cached_tokens(
+                    wire.prompt_tokens_details
+                        .and_then(|details| details.cached_tokens),
+                )
+                .with_reasoning_tokens(
+                    wire.completion_tokens_details
+                        .and_then(|details| details.reasoning_tokens),
+                ),
+            ),
             Err(error) => {
                 diagnostics.push(format!(
-                    "malformed `{key}` in completion response ignored: {error}"
+                    "malformed `usage` in completion response ignored: {error}"
                 ));
                 None
             }
         },
+    };
+    ResponseMetadata {
+        model,
+        usage,
+        diagnostics,
     }
 }
 
@@ -359,48 +310,146 @@ struct WireCompletionTokensDetails {
     reasoning_tokens: Option<u32>,
 }
 
-/// Parses the `usage` object, flattening the nested detail fields into the
-/// canonical [`Usage`] shape.
-fn parse_usage(value: &Value) -> Result<Usage, serde_json::Error> {
-    let wire = WireUsage::deserialize(value)?;
-    Ok(Usage::new(
-        wire.prompt_tokens,
-        wire.completion_tokens,
-        wire.total_tokens,
-    )
-    .with_cached_tokens(
-        wire.prompt_tokens_details
-            .and_then(|details| details.cached_tokens),
-    )
-    .with_reasoning_tokens(
-        wire.completion_tokens_details
-            .and_then(|details| details.reasoning_tokens),
-    ))
-}
-
-#[cfg(test)]
-#[path = "parse-tests-metadata.rs"]
-mod metadata_tests;
-
 #[cfg(test)]
 mod tests {
-    //! Tests for the strict turn parse: tool calls, empty replies, and the
-    //! reasoning side channel.
+    //! Tests for the strict turn parse and the lenient call-metadata parse:
+    //! tool calls, empty replies, the reasoning side channel, and the metadata
+    //! degrade policy.
+
+    use serde_json::json;
 
     use super::*;
     use crate::error::ErrorKind;
 
     const EMPTY_REPLY_PHRASE: &str = "the model replied with no text and no tool calls";
+    const EMPTY_REPLY_IGNORED_REASONING: &str = "the model replied with no text and no tool calls: \
+        reasoning content was present but ignored";
 
-    /// Whether `result` failed as a `MalformedResponse`.
-    fn is_malformed<T>(result: Result<T, Error>) -> bool {
-        result.is_err_and(|error| error.kind == ErrorKind::MalformedResponse)
-    }
+    const MALFORMED_TOOL_CALL_CASES: &[(&str, &str)] = &[
+        (
+            "invalid-JSON arguments",
+            r#"{"id":"call_bad","type":"function","function":{"name":"web_fetch","arguments":"not json"}}"#,
+        ),
+        (
+            "non-string arguments",
+            r#"{"id":"call_obj","type":"function","function":{"name":"web_fetch","arguments":{"url":"x"}}}"#,
+        ),
+        (
+            "absent arguments",
+            r#"{"id":"call_none","type":"function","function":{"name":"ping"}}"#,
+        ),
+        (
+            "non-object decoded arguments",
+            r#"{"id":"call_arr","type":"function","function":{"name":"ping","arguments":"[1,2,3]"}}"#,
+        ),
+        (
+            "blank id",
+            r#"{"id":"   ","type":"function","function":{"name":"ping","arguments":"{}"}}"#,
+        ),
+        (
+            "wrong type field",
+            r#"{"id":"call_x","type":"not_function","function":{"name":"ping","arguments":"{}"}}"#,
+        ),
+        (
+            "missing type field",
+            r#"{"id":"call_x","function":{"name":"ping","arguments":"{}"}}"#,
+        ),
+        (
+            "null type field",
+            r#"{"id":"call_x","type":null,"function":{"name":"ping","arguments":"{}"}}"#,
+        ),
+        (
+            "blank function name",
+            r#"{"id":"call_x","type":"function","function":{"name":"   ","arguments":"{}"}}"#,
+        ),
+        (
+            "non-object function",
+            r#"{"id":"call_x","type":"function","function":"ping"}"#,
+        ),
+        ("non-object tool-call element", "7"),
+        (
+            "missing id",
+            r#"{"type":"function","function":{"name":"ping","arguments":"{}"}}"#,
+        ),
+    ];
 
-    /// Whether `result` failed as an `EmptyReply`.
-    fn is_empty_reply<T>(result: Result<T, Error>) -> bool {
-        result.is_err_and(|error| error.kind == ErrorKind::EmptyReply)
-    }
+    const MALFORMED_ENVELOPE_CASES: &[(&str, &str)] = &[
+        ("choices not an array", r#"{"choices":{}}"#),
+        ("zero choices", r#"{"choices":[]}"#),
+        ("message not an object", r#"{"choices":[{"message":7}]}"#),
+        (
+            "finish_reason not a string",
+            r#"{"choices":[{"message":{"content":"hi"},"finish_reason":3}]}"#,
+        ),
+        (
+            "content wrong type",
+            r#"{"choices":[{"message":{"content":[]}}]}"#,
+        ),
+        (
+            "tool_calls wrong type",
+            r#"{"choices":[{"message":{"content":null,"tool_calls":{}}}]}"#,
+        ),
+        (
+            "reasoning wrong type",
+            r#"{"choices":[{"message":{"content":"hi","reasoning_content":5}}]}"#,
+        ),
+    ];
+
+    const EMPTY_REPLY_CASES: &[(&str, &str, Option<&str>, &str)] = &[
+        (
+            "whitespace",
+            r#"{"content":"   \n\t "}"#,
+            None,
+            EMPTY_REPLY_PHRASE,
+        ),
+        (
+            "empty with reasoning",
+            r#"{"role":"assistant","content":"","reasoning_content":"only thinking"}"#,
+            Some("stop"),
+            EMPTY_REPLY_IGNORED_REASONING,
+        ),
+        (
+            "empty string",
+            r#"{"role":"assistant","content":""}"#,
+            None,
+            EMPTY_REPLY_PHRASE,
+        ),
+        (
+            "null content",
+            r#"{"role":"assistant","content":null}"#,
+            None,
+            EMPTY_REPLY_PHRASE,
+        ),
+        (
+            "missing content",
+            r#"{"role":"assistant"}"#,
+            None,
+            EMPTY_REPLY_PHRASE,
+        ),
+        (
+            "empty tool_calls + empty",
+            r#"{"role":"assistant","content":"","tool_calls":[]}"#,
+            None,
+            EMPTY_REPLY_PHRASE,
+        ),
+        (
+            "empty tool_calls + null",
+            r#"{"role":"assistant","content":null,"tool_calls":[]}"#,
+            None,
+            EMPTY_REPLY_PHRASE,
+        ),
+    ];
+
+    const CODE_FENCE_CASES: &[(&str, &str)] = &[
+        (
+            "tool_code fence",
+            "```tool_code\nsearch(query=\"C++ Alliance founder\")\n```",
+        ),
+        (
+            "fenced json tool_calls",
+            "```json\n{\"tool_calls\":[{\"id\":\"1\",\"type\":\"function\",\"function\":{\"name\":\"fetch\",\"arguments\":\"{\\\"url\\\":\\\"https://example.com\\\"}\"}}]}\n```",
+        ),
+    ];
 
     /// The backend's finish reason an empty reply names, when it names one.
     fn finish_reason(error: &Error) -> Option<&str> {
@@ -410,13 +459,13 @@ mod tests {
     /// Wraps one assistant message in the gateway's one-choice envelope.
     fn one_choice(message: impl Into<Value>) -> Value {
         let message = message.into();
-        serde_json::json!({ "choices": [{ "message": message }] })
+        json!({ "choices": [{ "message": message }] })
     }
 
     /// Wraps one raw tool call in a null-content assistant message.
     fn one_tool_call(call: impl Into<Value>) -> Value {
         let call = call.into();
-        one_choice(serde_json::json!({
+        one_choice(json!({
             "role": "assistant",
             "content": null,
             "tool_calls": [call]
@@ -425,7 +474,7 @@ mod tests {
 
     #[test]
     fn answer_and_reasoning_keeps_side_channel() {
-        let body = serde_json::json!({
+        let body = json!({
             "choices": [{
                 "message": {
                     "role": "assistant",
@@ -447,7 +496,7 @@ mod tests {
 
     #[test]
     fn tools_with_empty_content_succeed() {
-        let body = serde_json::json!({
+        let body = json!({
             "choices": [{
                 "index": 0,
                 "message": {
@@ -475,7 +524,7 @@ mod tests {
                 assert_eq!(calls[0].name(), "web_search");
                 assert_eq!(
                     serde_json::to_string(calls[0].arguments()).unwrap(),
-                    serde_json::json!({ "query": "rust", "count": 3 }).to_string()
+                    json!({ "query": "rust", "count": 3 }).to_string()
                 );
             }
             other @ Outcome::Text(_) => panic!("expected tool calls, got {other:?}"),
@@ -484,7 +533,7 @@ mod tests {
 
     #[test]
     fn tools_with_null_content_succeed() {
-        let body = one_tool_call(serde_json::json!({
+        let body = one_tool_call(json!({
             "id": "call_2",
             "type": "function",
             "function": { "name": "web_fetch", "arguments": "{\"url\":\"https://example.com\"}" }
@@ -495,7 +544,7 @@ mod tests {
             Outcome::ToolCalls(calls) => {
                 assert_eq!(
                     serde_json::to_string(calls[0].arguments()).unwrap(),
-                    serde_json::json!({ "url": "https://example.com" }).to_string()
+                    json!({ "url": "https://example.com" }).to_string()
                 );
             }
             other @ Outcome::Text(_) => panic!("expected tool calls, got {other:?}"),
@@ -503,183 +552,51 @@ mod tests {
     }
 
     #[test]
-    fn malformed_tool_arguments_are_rejected_not_coerced() {
-        let body = one_tool_call(serde_json::json!({
-            "id": "call_bad",
-            "type": "function",
-            "function": { "name": "web_fetch", "arguments": "not json" }
-        }));
-
-        assert!(
-            is_malformed(normalize(&body)),
-            "invalid-JSON tool arguments must be rejected, never coerced to a string"
-        );
-    }
-
-    #[test]
-    fn non_string_tool_arguments_are_rejected() {
-        let body = one_tool_call(serde_json::json!({
-            "id": "call_obj",
-            "type": "function",
-            "function": { "name": "web_fetch", "arguments": { "url": "x" } }
-        }));
-
-        assert!(is_malformed(normalize(&body)));
-    }
-
-    #[test]
-    fn absent_tool_arguments_are_rejected() {
-        let body = one_tool_call(serde_json::json!({
-            "id": "call_none",
-            "type": "function",
-            "function": { "name": "ping" }
-        }));
-
-        assert!(
-            is_malformed(normalize(&body)),
-            "missing tool arguments must be rejected, not coerced to null"
-        );
-    }
-
-    #[test]
-    fn non_object_decoded_arguments_are_rejected() {
-        let body = one_tool_call(serde_json::json!({
-            "id": "call_arr",
-            "type": "function",
-            "function": { "name": "ping", "arguments": "[1,2,3]" }
-        }));
-
-        assert!(
-            is_malformed(normalize(&body)),
-            "arguments that decode to a non-object must be rejected"
-        );
-    }
-
-    #[test]
-    fn blank_tool_call_id_is_rejected() {
-        let body = one_tool_call(serde_json::json!({
-            "id": "   ",
-            "type": "function",
-            "function": { "name": "ping", "arguments": "{}" }
-        }));
-        assert!(is_malformed(normalize(&body)));
-    }
-
-    #[test]
-    fn wrong_type_type_field_is_rejected() {
-        let body = one_tool_call(serde_json::json!({
-            "id": "call_x",
-            "type": "not_function",
-            "function": { "name": "ping", "arguments": "{}" }
-        }));
-        assert!(is_malformed(normalize(&body)));
-    }
-
-    #[test]
-    fn missing_or_null_type_field_is_rejected() {
-        // `type` is required to be exactly "function"; a missing or
-        // null value is malformed rather than tacitly accepted.
-        for type_field in [None, Some(serde_json::Value::Null)] {
-            let mut call = serde_json::json!({
-                "id": "call_x",
-                "function": { "name": "ping", "arguments": "{}" }
-            });
-            if let Some(value) = type_field {
-                call["type"] = value;
-            }
-            let body = one_tool_call(call);
-            assert!(is_malformed(normalize(&body)));
+    fn malformed_tool_calls_are_rejected_not_coerced() {
+        for &(label, raw_call) in MALFORMED_TOOL_CALL_CASES {
+            let call: Value = serde_json::from_str(raw_call).expect(label);
+            let error = normalize(&one_tool_call(call)).expect_err(label);
+            assert_eq!(
+                error.kind,
+                ErrorKind::MalformedResponse,
+                "{label}: {error:?}"
+            );
         }
     }
 
     #[test]
     fn wrong_typed_top_level_fields_are_malformed() {
-        // choices not an array
-        assert!(is_malformed(normalize(
-            &serde_json::json!({ "choices": {} })
-        )));
-        // message not an object
-        assert!(is_malformed(normalize(
-            &serde_json::json!({ "choices": [{ "message": 7 }] })
-        )));
-        // finish_reason not a string
-        assert!(is_malformed(normalize(&serde_json::json!({
-            "choices": [{ "message": { "content": "hi" }, "finish_reason": 3 }]
-        }))));
-        // content wrong type
-        assert!(is_malformed(normalize(&serde_json::json!({
-            "choices": [{ "message": { "content": [] } }]
-        }))));
-        // tool_calls wrong type
-        assert!(is_malformed(normalize(&serde_json::json!({
-            "choices": [{ "message": { "content": null, "tool_calls": {} } }]
-        }))));
-        // reasoning wrong type
-        assert!(is_malformed(normalize(&serde_json::json!({
-            "choices": [{ "message": { "content": "hi", "reasoning_content": 5 } }]
-        }))));
+        for &(label, raw_body) in MALFORMED_ENVELOPE_CASES {
+            let body: Value = serde_json::from_str(raw_body).expect(label);
+            let error = normalize(&body).expect_err(label);
+            assert_eq!(
+                error.kind,
+                ErrorKind::MalformedResponse,
+                "{label}: {error:?}"
+            );
+        }
     }
 
     #[test]
-    fn whitespace_only_content_is_empty_reply() {
-        let body = one_choice(serde_json::json!({ "content": "   \n\t " }));
-        assert!(is_empty_reply(normalize(&body)));
-    }
-
-    #[test]
-    fn empty_content_with_reasoning_is_error() {
-        let body = serde_json::json!({
-            "choices": [{
-                "message": {
-                    "role": "assistant",
-                    "content": "",
-                    "reasoning_content": "only thinking"
-                },
-                "finish_reason": "stop"
-            }]
-        });
-
-        let error = normalize(&body).expect_err("an empty turn must fail");
-        assert_eq!(error.kind, ErrorKind::EmptyReply);
-        assert_eq!(
-            error.to_string(),
-            format!("{EMPTY_REPLY_PHRASE}: reasoning content was present but ignored")
-        );
-        assert_eq!(
-            finish_reason(&error),
-            Some("stop"),
-            "the choice's finish_reason must survive on the error"
-        );
-    }
-
-    #[test]
-    fn empty_string_content_without_tools_is_error() {
-        let body = one_choice(serde_json::json!({
-            "role": "assistant",
-            "content": ""
-        }));
-
-        let error = normalize(&body).expect_err("an empty turn must fail");
-        assert_eq!(error.kind, ErrorKind::EmptyReply);
-        assert_eq!(error.to_string(), EMPTY_REPLY_PHRASE);
-        assert_eq!(finish_reason(&error), None, "no finish_reason on the wire");
-    }
-
-    #[test]
-    fn null_content_without_tools_is_error() {
-        let body = one_choice(serde_json::json!({
-            "role": "assistant",
-            "content": null
-        }));
-
-        let error = normalize(&body).expect_err("an empty turn must fail");
-        assert_eq!(error.kind, ErrorKind::EmptyReply);
-        assert_eq!(error.to_string(), EMPTY_REPLY_PHRASE);
+    fn empty_replies_fail_with_expected_summary_and_finish_reason() {
+        for &(label, raw_message, expected_finish, expected_summary) in EMPTY_REPLY_CASES {
+            let message: Value = serde_json::from_str(raw_message).expect(label);
+            let body = match expected_finish {
+                Some(reason) => json!({
+                    "choices": [{ "message": message, "finish_reason": reason }]
+                }),
+                None => one_choice(message),
+            };
+            let error = normalize(&body).expect_err(label);
+            assert_eq!(error.kind, ErrorKind::EmptyReply, "{label}: {error:?}");
+            assert_eq!(error.to_string(), expected_summary, "{label}");
+            assert_eq!(finish_reason(&error), expected_finish, "{label}");
+        }
     }
 
     #[test]
     fn synonym_reasoning_field_is_side_channel() {
-        let body = one_choice(serde_json::json!({
+        let body = one_choice(json!({
             "role": "assistant",
             "content": "answer",
             "reasoning": "via synonym"
@@ -695,7 +612,7 @@ mod tests {
 
     #[test]
     fn empty_reasoning_synonym_falls_through() {
-        let body = one_choice(serde_json::json!({
+        let body = one_choice(json!({
             "role": "assistant",
             "content": "answer",
             "reasoning_content": "",
@@ -707,51 +624,121 @@ mod tests {
     }
 
     #[test]
-    fn missing_content_and_tools_is_empty_model_reply() {
-        let body = one_choice(serde_json::json!({ "role": "assistant" }));
+    fn code_fences_stay_text_in_openai_normalizer() {
+        for &(label, content) in CODE_FENCE_CASES {
+            let body = json!({
+                "choices": [{
+                    "message": { "role": "assistant", "content": content },
+                    "finish_reason": "stop"
+                }]
+            });
+            let turn = normalize(&body).unwrap_or_else(|error| panic!("{label}: {error:?}"));
+            match turn.outcome {
+                Outcome::Text(text) => assert_eq!(text, content, "{label}"),
+                other @ Outcome::ToolCalls(_) => {
+                    panic!("{label}: OpenAI normalizer must not parse content fences: {other:?}")
+                }
+            }
+        }
+    }
 
-        assert!(is_empty_reply(normalize(&body)));
+    /// Parses the metadata and counts its diagnostics, so the tests can pin
+    /// both halves of the degrade policy: malformed sections report, and
+    /// well-formed or absent sections stay silent.
+    fn with_warn_count(body: &Value) -> (ResponseMetadata, usize) {
+        let metadata = response_metadata(body);
+        let warnings = metadata.diagnostics.len();
+        (metadata, warnings)
+    }
+
+    /// One assistant text choice, shared by the metadata fixture bodies.
+    fn reply_choice() -> Value {
+        json!([{
+            "index": 0,
+            "message": { "role": "assistant", "content": "hi" },
+            "finish_reason": "stop"
+        }])
     }
 
     #[test]
-    fn no_choices_is_malformed() {
-        let body = serde_json::json!({ "choices": [] });
-        assert!(is_malformed(normalize(&body)));
-    }
-
-    #[test]
-    fn tool_code_fence_stays_text_in_openai_normalizer() {
-        let content = "```tool_code\nsearch(query=\"C++ Alliance founder\")\n```";
-        let body = serde_json::json!({
-            "choices": [{
-                "message": { "role": "assistant", "content": content },
-                "finish_reason": "stop"
-            }]
+    fn frontier_body_parses_usage_detail_fields() {
+        let body = json!({
+            "id": "chatcmpl-frontier",
+            "object": "chat.completion",
+            "model": "gpt-5.2",
+            "choices": reply_choice(),
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 40,
+                "total_tokens": 140,
+                "prompt_tokens_details": { "cached_tokens": 64, "audio_tokens": 0 },
+                "completion_tokens_details": {
+                    "reasoning_tokens": 25,
+                    "audio_tokens": 0,
+                    "accepted_prediction_tokens": 0,
+                    "rejected_prediction_tokens": 0
+                }
+            }
         });
 
-        let turn = normalize(&body).unwrap();
-        match turn.outcome {
-            Outcome::Text(text) => assert_eq!(text, content),
-            other @ Outcome::ToolCalls(_) => {
-                panic!("OpenAI normalizer must not parse content fences: {other:?}")
-            }
+        let (metadata, warnings) = with_warn_count(&body);
+        assert_eq!(warnings, 0, "a well-formed body must not warn");
+        assert_eq!(metadata.model, "gpt-5.2");
+        assert_eq!(
+            metadata.usage,
+            Some(
+                Usage::new(100, 40, 140)
+                    .with_cached_tokens(Some(64))
+                    .with_reasoning_tokens(Some(25))
+            )
+        );
+    }
+
+    #[test]
+    fn absent_metadata_sections_are_none_without_warning() {
+        let bare = json!({ "model": "m", "choices": reply_choice() });
+        let with_nulls = json!({
+            "model": "m",
+            "choices": reply_choice(),
+            "usage": null,
+            "timings": null,
+            "metrics": null
+        });
+
+        for body in [bare, with_nulls] {
+            let (metadata, warnings) = with_warn_count(&body);
+            assert_eq!(warnings, 0, "absence is normal, never a warning: {body}");
+            assert_eq!(metadata.model, "m");
+            assert_eq!(metadata.usage, None);
         }
     }
 
     #[test]
-    fn fenced_json_tool_calls_stays_text_in_openai_normalizer() {
-        let content = "```json\n{\"tool_calls\":[{\"id\":\"1\",\"type\":\"function\",\"function\":{\"name\":\"fetch\",\"arguments\":\"{\\\"url\\\":\\\"https://example.com\\\"}\"}}]}\n```";
-        let body = one_choice(serde_json::json!({
-            "role": "assistant",
-            "content": content
-        }));
+    fn malformed_metadata_degrades_to_none_with_a_warning() {
+        // The deliberate degrade path: every section malformed at once, each
+        // one warning and dropping to None, and the call still succeeds. The
+        // `timings` and `metrics` extensions stay in the reassembled response
+        // and are not read here, so only the model and the usage can warn.
+        let body = json!({
+            "model": 7,
+            "choices": reply_choice(),
+            "usage": { "prompt_tokens": "seven" },
+            "timings": { "prompt_n": 7 },
+            "metrics": ["not", "an", "object"]
+        });
 
-        let turn = normalize(&body).unwrap();
-        match turn.outcome {
-            Outcome::Text(text) => assert_eq!(text, content),
-            other @ Outcome::ToolCalls(_) => {
-                panic!("OpenAI normalizer must not parse content fences: {other:?}")
-            }
-        }
+        let (metadata, warnings) = with_warn_count(&body);
+        assert_eq!(metadata.model, "", "a non-string model records as empty");
+        assert_eq!(metadata.usage, None, "non-numeric token counts degrade");
+        assert_eq!(warnings, 2, "each malformed section warns exactly once");
+    }
+
+    #[test]
+    fn missing_model_records_empty_and_warns() {
+        let body = json!({ "choices": reply_choice() });
+
+        let (metadata, warnings) = with_warn_count(&body);
+        assert_eq!(metadata.model, "");
+        assert_eq!(warnings, 1, "an OpenAI-shaped body without a model warns");
     }
 }

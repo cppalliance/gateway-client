@@ -2,9 +2,8 @@
 //! bounds, the failure causes kept in the message, the entry filter, and
 //! failure prose that carries no Gateway-supplied text.
 
-use crate::error::ErrorKind;
-
 use super::*;
+use crate::error::ErrorKind;
 
 /// The text the fetch appended to `err`'s message after its prose: the
 /// provider detail or the cause, which the prose never holds.

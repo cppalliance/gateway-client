@@ -3,25 +3,22 @@
 //! The request body, the stream reassembly, and the read loop that applies
 //! the byte cap and measures the timing are the shared wire code in
 //! `wire`; this file owns only what touches the wire: sending, the
-//! per-receive timeout, the response as a chunk source, and the clock the
-//! read loop is handed.
+//! per-receive timeout, the chunk closure, and the clock the read loop is
+//! handed.
 
 use std::fmt;
 use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
+use reqwest::Client;
 use serde::Serialize;
+use tokio::time;
 
-use crate::config::{GatewayEndpoint, SecretString};
-use crate::error::Error;
-use crate::failure::{make_elapsed_error, make_transport_failure_error, make_unavailable_error};
-use crate::options::{Options, Tool};
+use crate::error::{Error, make_classify_http_failure_error};
+use crate::gateway::{GatewayEndpoint, SecretString};
 use crate::reply::Reply;
-use crate::wire::classify::make_classify_http_failure_error;
-use crate::wire::delta::StreamDelta;
-use crate::wire::read::{ChunkSource, read_body_capped, read_completion_stream};
-use crate::wire::request::build_request_body;
-use crate::wire::stream::escape_controls;
+use crate::request::{Options, Tool, build_request_body};
+use crate::wire::stream::{StreamDelta, escape_controls, read_body_capped, read_completion_stream};
 
 /// A client that sends chat completion requests to one gateway URL.
 ///
@@ -31,7 +28,8 @@ use crate::wire::stream::escape_controls;
 /// ([`GatewayChat::keyless`]) omits the `Authorization` header entirely.
 #[derive(Clone)]
 pub struct GatewayChat {
-    transport: GatewayTransport,
+    /// The HTTP client, or `None` when built with [`GatewayChat::disabled`].
+    http: Option<Client>,
     base_url: String,
     /// The bearer presented on every request, or `None` to present nothing.
     key: Option<SecretString>,
@@ -46,30 +44,8 @@ pub struct GatewayChat {
 const DEFAULT_RECEIVE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Default response-body ceiling.
 const DEFAULT_MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
-
-#[derive(Clone)]
-enum GatewayTransport {
-    Http(reqwest::Client),
-    Disabled,
-}
-
-/// A [`reqwest::Response`] body as the reassembly's chunk source, with each
-/// receive bounded by the client's timeout.
-struct ResponseChunks {
-    response: reqwest::Response,
-    timeout: Duration,
-}
-
-impl ChunkSource for ResponseChunks {
-    type Chunk = bytes::Bytes;
-
-    async fn next_chunk(&mut self) -> Result<Option<Self::Chunk>, Error> {
-        tokio::time::timeout(self.timeout, self.response.chunk())
-            .await
-            .map_err(make_elapsed_error)?
-            .map_err(make_transport_failure_error)
-    }
-}
+/// Maximum escaped characters kept from a non-success response body.
+const MAX_ERROR_BODY_CHARS: usize = 2000;
 
 impl fmt::Debug for GatewayChat {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -92,13 +68,7 @@ impl GatewayChat {
     /// builds its client this way when the Gateway has a key.
     #[must_use]
     pub fn new(endpoint: GatewayEndpoint, key: SecretString) -> GatewayChat {
-        GatewayChat {
-            transport: GatewayTransport::Http(reqwest::Client::new()),
-            base_url: endpoint.url,
-            key: Some(key),
-            receive_timeout: DEFAULT_RECEIVE_TIMEOUT,
-            max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
-        }
+        GatewayChat::http(endpoint, Some(key))
     }
 
     /// Builds a client whose requests omit the `Authorization` header that
@@ -116,10 +86,14 @@ impl GatewayChat {
     /// [`GatewayEndpoint::is_loopback`].
     #[must_use]
     pub fn keyless(endpoint: GatewayEndpoint) -> GatewayChat {
+        GatewayChat::http(endpoint, None)
+    }
+
+    fn http(endpoint: GatewayEndpoint, key: Option<SecretString>) -> GatewayChat {
         GatewayChat {
-            transport: GatewayTransport::Http(reqwest::Client::new()),
+            http: Some(Client::new()),
             base_url: endpoint.url,
-            key: None,
+            key,
             receive_timeout: DEFAULT_RECEIVE_TIMEOUT,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
         }
@@ -134,19 +108,12 @@ impl GatewayChat {
     #[must_use]
     pub fn disabled() -> GatewayChat {
         GatewayChat {
-            transport: GatewayTransport::Disabled,
+            http: None,
             base_url: String::new(),
             key: None,
             receive_timeout: DEFAULT_RECEIVE_TIMEOUT,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
         }
-    }
-
-    /// Whether this client presents a bearer key; a test seam, because the
-    /// client never exposes the key itself.
-    #[cfg(test)]
-    pub(crate) fn has_key(&self) -> bool {
-        self.key.is_some()
     }
 
     /// Applies the client's request limits: a timeout for each receive and
@@ -231,41 +198,48 @@ impl GatewayChat {
         options: &Options,
         on_delta: impl Fn(StreamDelta),
     ) -> Result<Reply, Error> {
-        let GatewayTransport::Http(http) = &self.transport else {
-            return Err(make_unavailable_error());
+        let Some(http) = &self.http else {
+            return Err(Error::unavailable());
         };
         let request_body = build_request_body(messages, tools, options)?;
 
         let started = Instant::now();
         // No reqwest `.timeout`: it caps the whole request including the
         // body, which would cut off a long stream that is still arriving.
-        // The timeout bounds the headers here and each receive in
-        // `ResponseChunks`.
+        // The timeout bounds the headers here and each chunk receive below.
         let mut request = http
             .post(format!("{}/chat/completions", self.base_url))
             .json(&request_body);
         if let Some(key) = &self.key {
             request = request.bearer_auth(key.expose_secret());
         }
-        let response = tokio::time::timeout(self.receive_timeout, request.send())
+        let mut response = time::timeout(self.receive_timeout, request.send())
             .await
-            .map_err(make_elapsed_error)?
-            .map_err(make_transport_failure_error)?;
+            .map_err(Error::from_elapsed)?
+            .map_err(Error::from_reqwest)?;
 
         let status = response.status();
         let content_length = response.content_length();
-        let mut chunks = ResponseChunks {
-            response,
-            timeout: self.receive_timeout,
+        let timeout = self.receive_timeout;
+        let next_chunk = async move || {
+            time::timeout(timeout, response.chunk())
+                .await
+                .map_err(Error::from_elapsed)?
+                .map_err(Error::from_reqwest)
         };
         if !status.is_success() {
-            let raw_body =
-                read_body_capped(&mut chunks, content_length, self.max_response_bytes).await?;
+            let raw_body = read_body_capped(
+                next_chunk,
+                content_length,
+                self.max_response_bytes,
+                "response body",
+            )
+            .await?;
             // F5: bound the body, then escape control characters so a hostile
             // payload cannot forge log lines. The classifier appends the
             // escaped body to the error's message only, never to its prose.
             let body = String::from_utf8_lossy(&raw_body);
-            let body = escape_controls(&body, 2000);
+            let body = escape_controls(&body, MAX_ERROR_BODY_CHARS);
             return Err(make_classify_http_failure_error(status.as_u16(), &body));
         }
 
@@ -274,7 +248,7 @@ impl GatewayChat {
         // shared read loop: one rule set for every transport. This client
         // contributes the chunks and the clock.
         read_completion_stream(
-            &mut chunks,
+            next_chunk,
             request_body,
             self.max_response_bytes,
             on_delta,

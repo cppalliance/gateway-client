@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use super::*;
 use crate::error::ErrorKind;
-use crate::message::{Message, Role};
 use crate::reply::Outcome;
+use crate::request::{Message, Role};
 
 #[tokio::test]
 async fn complete_on_a_disabled_client_is_an_unavailable_error() {
@@ -349,7 +349,7 @@ async fn a_body_read_timeout_is_a_timeout_failure() {
     assert!(read.is_timeout(), "reqwest reports the read as a timeout");
 
     let read_text = read.to_string();
-    let err = make_transport_failure_error(read);
+    let err = Error::from_reqwest(read);
     assert_eq!(
         err.kind,
         ErrorKind::Timeout,
@@ -382,77 +382,5 @@ async fn a_refused_connection_is_a_transport_failure() {
     assert!(
         err.message.starts_with(&format!("{}: ", err.summary)),
         "the connection error joins the message: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn complete_refuses_a_malformed_stream_chunk() {
-    // F14: a 200 whose stream holds an undecodable chunk is
-    // MalformedResponse, and the decode failure is kept in the message.
-    let base = spawn_raw_gateway(axum::http::StatusCode::OK, "data: { not json\n\n").await;
-    let client = keyed_client(&base);
-    let err = client
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
-        .await
-        .expect_err("undecodable chunk must fail");
-    assert_eq!(err.kind, ErrorKind::MalformedResponse);
-    assert!(
-        err.message.starts_with(&format!("{}: ", err.summary)),
-        "the decode error joins the message: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn complete_refuses_malformed_tool_call_fragments_at_the_boundary() {
-    // F14: a well-formed HTTP 200 whose streamed tool-call fragment has
-    // non-string arguments is rejected at the client boundary, not passed on.
-    let client = sse_client(sse_body(&[serde_json::json!({
-        "choices": [{ "index": 0, "delta": { "tool_calls": [{
-            "index": 0, "id": "c1", "type": "function",
-            "function": { "name": "t", "arguments": 123 }
-        }] } }]
-    })]))
-    .await;
-    let err = client
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
-        .await
-        .expect_err("malformed tool arguments must be rejected");
-    assert_eq!(err.kind, ErrorKind::MalformedResponse);
-}
-
-#[tokio::test]
-async fn stream_without_done_sentinel_is_malformed() {
-    // A stream cut off before [DONE] may be missing its tail; it must never
-    // pass for a complete turn.
-    let base = spawn_raw_gateway(
-        axum::http::StatusCode::OK,
-        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"half\"}}]}\n\n",
-    )
-    .await;
-    let client = keyed_client(&base);
-    let err = client
-        .complete(
-            &[Message::text(Role::User, "hi")],
-            None,
-            &openai_options(),
-            |_| {},
-        )
-        .await
-        .expect_err("a truncated stream must fail");
-    assert_eq!(err.kind, ErrorKind::MalformedResponse);
-    assert_eq!(
-        err.to_string(),
-        "the model backend sent a reply that could not be understood: \
-         completion stream ended without the [DONE] sentinel"
     );
 }

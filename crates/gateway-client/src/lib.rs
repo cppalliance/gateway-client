@@ -39,26 +39,20 @@
 //!   `[DONE]` sentinel, the truncation rule for a batch of tool calls, and the
 //!   strict turn parse.
 
-mod config;
 #[cfg(feature = "discovery")]
 mod discovery;
 mod error;
-mod failure;
 mod gateway;
-mod message;
 mod models;
-mod options;
 mod reply;
+mod request;
 mod transport;
 mod wire;
 
-pub use config::{GatewayEndpoint, SecretString};
 pub use error::{Error, ErrorKind};
-pub use gateway::Gateway;
-pub use message::{Message, Role};
+pub use gateway::{Gateway, GatewayEndpoint, SecretString};
 pub use models::{Model, Thinking, fetch_models};
-pub use options::{Options, Tool};
 pub use reply::{ClientTiming, Outcome, Reply, ToolCall, Usage};
+pub use request::{Message, Options, Role, Tool};
 pub use transport::GatewayChat;
-pub use wire::delta::StreamDelta;
-pub use wire::stream::escape_controls;
+pub use wire::stream::{StreamDelta, escape_controls};

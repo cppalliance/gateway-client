@@ -1,5 +1,6 @@
-//! Tests for the request body: the OpenAI function-call shape of a replayed
-//! tool turn, message order, tool wrapping, and the option fields.
+//! Tests for messages and the request body: message serialization, the OpenAI
+//! function-call shape of a replayed tool turn, message order, tool wrapping,
+//! and the option fields.
 //!
 //! A replayed tool turn is a message list that a caller built from an earlier
 //! round: a user message, an assistant message that made one tool call, and
@@ -14,7 +15,6 @@ use serde_json::{Map, json};
 
 use super::*;
 use crate::error::ErrorKind;
-use crate::message::{Message, Role};
 
 /// What a second round sends, after one tool round.
 struct Round {
@@ -143,6 +143,34 @@ fn check_openai_tool_calls(body: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn a_text_message_writes_only_role_and_content() {
+    let value = serde_json::to_value(Message::text(Role::User, "hi")).expect("serializes");
+    assert_eq!(value, json!({ "role": "user", "content": "hi" }));
+}
+
+#[test]
+fn each_role_writes_its_lowercase_name() {
+    for (role, name) in [
+        (Role::System, "system"),
+        (Role::User, "user"),
+        (Role::Assistant, "assistant"),
+        (Role::Tool, "tool"),
+    ] {
+        let value = serde_json::to_value(Message::text(role, "x")).expect("serializes");
+        assert_eq!(value["role"], name);
+    }
+}
+
+#[test]
+fn a_tool_message_names_the_call_it_answers() {
+    let value = serde_json::to_value(Message::tool("call_1", "42")).expect("serializes");
+    assert_eq!(
+        value,
+        json!({ "role": "tool", "content": "42", "tool_call_id": "call_1" })
+    );
 }
 
 #[test]

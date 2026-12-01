@@ -23,11 +23,11 @@ tokio.workspace = true
 url.workspace = true
 thiserror = { workspace = true, optional = true }
 
-# Process-image lookup for liveness (src/discovery/sys/macos.rs): proc_pidpath.
+# Process-image lookup for liveness (src/discovery/sys.rs): proc_pidpath.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { workspace = true, optional = true }
 
-# Process-image lookup for liveness (src/discovery/sys/windows.rs):
+# Process-image lookup for liveness (src/discovery/sys.rs):
 # OpenProcess + QueryFullProcessImageNameW.
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, optional = true, features = [
