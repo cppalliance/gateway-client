@@ -11,9 +11,12 @@ use crate::error::Error;
 /// One tool call the model asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCall {
-    id: String,
-    name: String,
-    arguments: Map<String, Value>,
+    /// The id the call's result answers.
+    pub id: String,
+    /// The tool to run.
+    pub name: String,
+    /// The call's arguments, a JSON object.
+    pub arguments: Map<String, Value>,
 }
 
 impl ToolCall {
@@ -45,24 +48,6 @@ impl ToolCall {
             name,
             arguments,
         })
-    }
-
-    /// The id the model gave the call, which its result answers.
-    #[must_use]
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
-    /// The name of the tool to run.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// The call's arguments, a JSON object.
-    #[must_use]
-    pub fn arguments(&self) -> &Map<String, Value> {
-        &self.arguments
     }
 }
 
@@ -201,10 +186,10 @@ impl Reply {
             }
             let mut seen = HashSet::with_capacity(calls.len());
             for call in calls {
-                if !seen.insert(call.id()) {
+                if !seen.insert(call.id.as_str()) {
                     return Err(Error::malformed(format!(
                         "duplicate tool call id {:?} within one turn",
-                        call.id()
+                        call.id
                     )));
                 }
             }

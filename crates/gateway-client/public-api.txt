@@ -363,10 +363,9 @@ impl core::marker::UnsafeUnpin for gateway_client::Tool
 impl core::panic::unwind_safe::RefUnwindSafe for gateway_client::Tool
 impl core::panic::unwind_safe::UnwindSafe for gateway_client::Tool
 pub struct gateway_client::ToolCall
-impl gateway_client::ToolCall
-pub fn gateway_client::ToolCall::arguments(&self) -> &serde_json::map::Map<alloc::string::String, serde_json::value::Value>
-pub fn gateway_client::ToolCall::id(&self) -> &str
-pub fn gateway_client::ToolCall::name(&self) -> &str
+pub gateway_client::ToolCall::arguments: serde_json::map::Map<alloc::string::String, serde_json::value::Value>
+pub gateway_client::ToolCall::id: alloc::string::String
+pub gateway_client::ToolCall::name: alloc::string::String
 impl core::clone::Clone for gateway_client::ToolCall
 pub fn gateway_client::ToolCall::clone(&self) -> gateway_client::ToolCall
 impl core::cmp::Eq for gateway_client::ToolCall

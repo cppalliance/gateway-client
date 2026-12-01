@@ -520,10 +520,10 @@ mod tests {
         match turn.outcome {
             Outcome::ToolCalls(calls) => {
                 assert_eq!(calls.len(), 1);
-                assert_eq!(calls[0].id(), "call_1");
-                assert_eq!(calls[0].name(), "web_search");
+                assert_eq!(calls[0].id, "call_1");
+                assert_eq!(calls[0].name, "web_search");
                 assert_eq!(
-                    serde_json::to_string(calls[0].arguments()).unwrap(),
+                    serde_json::to_string(&calls[0].arguments).unwrap(),
                     json!({ "query": "rust", "count": 3 }).to_string()
                 );
             }
@@ -543,7 +543,7 @@ mod tests {
         match turn.outcome {
             Outcome::ToolCalls(calls) => {
                 assert_eq!(
-                    serde_json::to_string(calls[0].arguments()).unwrap(),
+                    serde_json::to_string(&calls[0].arguments).unwrap(),
                     json!({ "url": "https://example.com" }).to_string()
                 );
             }
