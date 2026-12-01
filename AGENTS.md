@@ -37,4 +37,4 @@ The Gateway is Runvil's own server, in `cppalliance/runvil-gateway`. It forwards
 
 - Production code uses the standard module layout: `foo.rs`, with `foo/bar.rs` for its children. No `#[path]` in production code.
 - Test code goes at the bottom of the file under test in a `#[cfg(test)] mod tests { }` block when practical, and otherwise in `foo-tests.rs` beside it, wired with `#[path = "foo-tests.rs"] mod tests;`. These are the only files wired with `#[path]`.
-- A file holds one concept and has no length limit. Size limits sit on functions: `clippy.toml` sets 100 lines.
+- 1 file holds 1 domain concept with no length limit.

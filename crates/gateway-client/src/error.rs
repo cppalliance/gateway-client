@@ -1,10 +1,31 @@
-//! The one failure type of the crate: an [`Error`] with an [`ErrorKind`].
+//! The one failure type of the crate: an [`Error`] with an [`ErrorKind`],
+//! plus the HTTP and stream failure classifiers that turn status codes and
+//! backend error text into an [`ErrorKind`].
 //!
 //! Every [`Error`] has two texts. `summary` is this crate's own wording and
 //! never holds server text, so it is safe to show a model. `message` is the
 //! full diagnostic for logs: the summary, then server text and causes.
+//!
+//! [`make_classify_http_failure_error`] takes a non-success status and its
+//! bounded, control-escaped body. [`make_classify_stream_error`] applies the
+//! same body-text rules to an error envelope that arrives inside a 200 stream,
+//! where there is no status. Both append the body to the error's message and
+//! never put it in the summary.
+//!
+//! The HTTP classification rules run in this order, and the first match wins:
+//!
+//! 1. A 400 or 413 whose body names a context limit is `ContextOverflow`.
+//! 2. A 429 whose body names quota or billing is `QuotaExhausted`; every
+//!    other 429 is `RateLimited`.
+//! 3. A 503 or 529, or any 5xx whose body names `overloaded`, is
+//!    `Overloaded`; every other 5xx is `ServerError`.
+//! 4. A 401 or 403 is `Unavailable`.
+//! 5. A 400 whose body names a content policy term is `Refused`.
+//! 6. Every other status is `Rejected`.
 
 use std::fmt;
+
+use tokio::time::error::Elapsed;
 
 /// What went wrong, in the terms a caller acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -148,6 +169,31 @@ impl Error {
         Error::phrased(ErrorKind::Unavailable)
     }
 
+    /// A send or read that failed: `Timeout` when `error` was a timeout and
+    /// `Transport` otherwise, with `error` appended to the message as its cause.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a `map_err` adapter takes the error by value"
+    )]
+    pub(crate) fn from_reqwest(error: reqwest::Error) -> Error {
+        let kind = if error.is_timeout() {
+            ErrorKind::Timeout
+        } else {
+            ErrorKind::Transport
+        };
+        Error::phrased(kind).with_cause(&error)
+    }
+
+    /// A receive deadline that elapsed: a `Timeout` with the elapsed error
+    /// appended to the message as its cause.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a `map_err` adapter takes the error by value"
+    )]
+    pub(crate) fn from_elapsed(error: Elapsed) -> Error {
+        Error::phrased(ErrorKind::Timeout).with_cause(&error)
+    }
+
     /// An empty reply. The text adds a specific when the reader dropped a
     /// reasoning side channel that it could not use as answer text.
     pub(crate) fn empty_reply(reasoning_present: bool) -> Error {
@@ -161,7 +207,7 @@ impl Error {
         }
     }
 
-    pub(crate) fn context_overflow(
+    fn context_overflow(
         prompt_tokens: Option<u32>,
         context_window: Option<u32>,
         message: impl Into<String>,
@@ -187,7 +233,7 @@ impl Error {
 
     /// Appends server text to the message after `: `. The summary stays as it
     /// was.
-    pub(crate) fn with_detail(mut self, text: &str) -> Error {
+    fn with_detail(mut self, text: &str) -> Error {
         self.message.push_str(": ");
         self.message.push_str(text);
         self
@@ -227,84 +273,178 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Body phrases the known backends emit when a request exceeds the model's
+/// context window (OpenAI and compatible gateways, Anthropic, llama.cpp,
+/// vLLM), matched case-insensitively.
+const OVERFLOW_PHRASES: &[&str] = &[
+    "context length",
+    "context window",
+    "context size",
+    "context_length_exceeded",
+    "maximum context length",
+    "prompt is too long",
+    "too many tokens",
+    "exceeds the available context size",
+    "exceed_context_size",
+    "input is too long",
+    "exceeds the maximum number of tokens",
+    "too large for model",
+];
 
-    /// A cause with an optional cause under it.
-    #[derive(Debug)]
-    struct Chain(&'static str, Option<Box<Chain>>);
+/// Body words that mark a 429 as a spent quota rather than a rate limit.
+const QUOTA_WORDS: &[&str] = &["quota", "billing", "insufficient_quota", "credit"];
 
-    impl fmt::Display for Chain {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str(self.0)
+/// Body words that mark a refusal on content policy grounds.
+const REFUSAL_WORDS: &[&str] = &["content_filter", "content policy", "safety", "refus"];
+
+/// The message for a 401 or 403, which says more than the generic
+/// unavailable phrase.
+const CREDENTIALS_PHRASE: &str = "the model backend did not accept the credentials";
+
+/// Classifies a failed HTTP response into an [`Error`] under an error kind.
+///
+/// `body` must already be bounded and passed through
+/// [`escape_controls`](crate::escape_controls). The error's message ends
+/// with exactly that text after `: `. The summary never includes it.
+///
+/// The summary is the kind's fixed phrase with ` (status N)` appended. A 401
+/// or 403 is `Unavailable`, and its summary uses
+/// `the model backend did not accept the credentials` in place of the
+/// phrase.
+///
+/// The result is always an error. When the body matches a rule, that rule
+/// sets the kind. Otherwise a 429 is `RateLimited`, a 503 or 529 is
+/// `Overloaded`, any other 5xx is `ServerError`, and any other status except
+/// 401 and 403 is `Rejected`.
+#[must_use]
+pub(crate) fn make_classify_http_failure_error(status: u16, body: &str) -> Error {
+    let lower = body.to_lowercase();
+    let http = |kind: ErrorKind| make_http_error(kind, kind.phrase(), status).with_detail(body);
+    if matches!(status, 400 | 413) && names_any(&lower, OVERFLOW_PHRASES) {
+        let (prompt_tokens, window) = overflow_counts(&lower);
+        let overflow = Error::context_overflow(
+            prompt_tokens,
+            window,
+            format!("{} (status {status})", ErrorKind::ContextOverflow.phrase()),
+        );
+        return overflow.with_detail(body);
+    }
+    match status {
+        429 if names_any(&lower, QUOTA_WORDS) => http(ErrorKind::QuotaExhausted),
+        429 => http(ErrorKind::RateLimited),
+        503 | 529 => http(ErrorKind::Overloaded),
+        500..=599 if lower.contains("overloaded") => http(ErrorKind::Overloaded),
+        500..=599 => http(ErrorKind::ServerError),
+        401 | 403 => {
+            make_http_error(ErrorKind::Unavailable, CREDENTIALS_PHRASE, status).with_detail(body)
         }
-    }
-
-    impl std::error::Error for Chain {
-        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-            self.1
-                .as_deref()
-                .map(|inner| inner as &(dyn std::error::Error + 'static))
-        }
-    }
-
-    #[test]
-    fn every_kind_has_one_distinct_phrase_and_all_lists_each_kind_once() {
-        let mut phrases: Vec<&str> = ErrorKind::ALL.map(ErrorKind::phrase).to_vec();
-        phrases.sort_unstable();
-        phrases.dedup();
-        assert_eq!(
-            phrases.len(),
-            ErrorKind::ALL.len(),
-            "no two kinds share a phrase"
-        );
-        assert!(phrases.iter().all(|phrase| !phrase.is_empty()));
-    }
-
-    #[test]
-    fn display_prints_the_summary_and_never_the_server_text() {
-        let error = Error::phrased(ErrorKind::Rejected).with_detail("secret server text");
-        assert_eq!(error.to_string(), ErrorKind::Rejected.phrase());
-        assert!(error.message.ends_with(": secret server text"));
-        assert!(!error.summary.contains("secret"));
-    }
-
-    #[test]
-    fn with_cause_appends_each_cause_after_a_colon() {
-        let cause = Chain("outer", Some(Box::new(Chain("inner", None))));
-        let error = Error::phrased(ErrorKind::Transport).with_cause(&cause);
-        assert_eq!(
-            error.message,
-            format!("{}: outer: inner", ErrorKind::Transport.phrase())
-        );
-        assert_eq!(error.summary, ErrorKind::Transport.phrase());
-    }
-
-    #[test]
-    fn with_cause_skips_text_the_message_already_holds() {
-        let error = Error::new(ErrorKind::Transport, "failed: broken pipe");
-        let error = error.with_cause(&Chain("broken pipe", None));
-        assert_eq!(error.message, "failed: broken pipe");
-    }
-
-    #[test]
-    fn with_cause_adds_only_what_follows_a_repeated_prefix() {
-        let error = Error::new(ErrorKind::Transport, "connect failed");
-        let error = error.with_cause(&Chain("connect failed: refused", None));
-        assert_eq!(error.message, "connect failed: refused");
-    }
-
-    #[test]
-    fn a_setup_error_names_its_reason_and_keeps_two_texts_when_asked() {
-        let error = Error::setup("empty_secret", "secret must not be empty")
-            .with_summary("The secret is empty. Supply a non-empty secret.");
-        assert_eq!(error.kind, ErrorKind::InvalidConfig);
-        assert_eq!(error.reason, Some("empty_secret"));
-        assert_eq!(error.message, "secret must not be empty");
-        assert_eq!(
-            error.summary,
-            "The secret is empty. Supply a non-empty secret."
-        );
+        400 if names_any(&lower, REFUSAL_WORDS) => http(ErrorKind::Refused),
+        _ => http(ErrorKind::Rejected),
     }
 }
+
+/// Classifies an error envelope that arrives inside a 200 response stream.
+///
+/// The envelope carries body text alone, so only the body-text rules apply,
+/// in this order. Text that names a context limit is `ContextOverflow`. Text
+/// that names quota or billing is `QuotaExhausted`. Text that contains
+/// `overloaded` is `Overloaded`. Text that names a content policy term is
+/// `Refused`. Any other text is `Transport`, because the stream died in
+/// flight.
+///
+/// The summary is the kind's fixed phrase alone. `body` must already be
+/// bounded and control-escaped. The error's message ends with it after
+/// `: `.
+#[must_use]
+pub(crate) fn make_classify_stream_error(body: &str) -> Error {
+    let lower = body.to_lowercase();
+    let error = if names_any(&lower, OVERFLOW_PHRASES) {
+        let (prompt_tokens, window) = overflow_counts(&lower);
+        Error::context_overflow(prompt_tokens, window, ErrorKind::ContextOverflow.phrase())
+    } else {
+        let kind = if names_any(&lower, QUOTA_WORDS) {
+            ErrorKind::QuotaExhausted
+        } else if lower.contains("overloaded") {
+            ErrorKind::Overloaded
+        } else if names_any(&lower, REFUSAL_WORDS) {
+            ErrorKind::Refused
+        } else {
+            ErrorKind::Transport
+        };
+        Error::phrased(kind)
+    };
+    error.with_detail(body)
+}
+
+/// Builds an HTTP failure: `phrase` with the status appended.
+fn make_http_error(kind: ErrorKind, phrase: &str, status: u16) -> Error {
+    let mut error = Error::new(kind, format!("{phrase} (status {status})"));
+    error.status = Some(status);
+    error
+}
+
+fn names_any(lower: &str, words: &[&str]) -> bool {
+    words.iter().any(|word| lower.contains(word))
+}
+
+/// The prompt and window token counts a context-limit message states, each
+/// `None` when the text does not give it. `lower` is the lowercased body.
+///
+/// Two forms are read: "maximum context length is N tokens ... M tokens"
+/// (window N, prompt M), and "N tokens > M maximum" (prompt N, window M).
+fn overflow_counts(lower: &str) -> (Option<u32>, Option<u32>) {
+    if let Some(counts) = counts_from_maximum(lower) {
+        return counts;
+    }
+    counts_from_greater_than(lower).unwrap_or((None, None))
+}
+
+fn counts_from_maximum(lower: &str) -> Option<(Option<u32>, Option<u32>)> {
+    const LEAD: &str = "maximum context length is ";
+    let start = lower.find(LEAD)? + LEAD.len();
+    let (window, rest) = leading_number(&lower[start..])?;
+    Some((first_count_before_tokens(rest), window))
+}
+
+fn counts_from_greater_than(lower: &str) -> Option<(Option<u32>, Option<u32>)> {
+    const MID: &str = " tokens > ";
+    let at = lower.find(MID)?;
+    let before = &lower[..at];
+    let prompt = &before[before.trim_end_matches(|c: char| c.is_ascii_digit()).len()..];
+    if prompt.is_empty() {
+        return None;
+    }
+    let (window, rest) = leading_number(&lower[at + MID.len()..])?;
+    rest.starts_with(" maximum")
+        .then(|| (prompt.parse().ok(), window))
+}
+
+/// Splits a leading run of ASCII digits off `text`. The number is `None`
+/// when the run does not fit a `u32`; the whole function is `None` when
+/// `text` starts with no digit.
+fn leading_number(text: &str) -> Option<(Option<u32>, &str)> {
+    let end = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    if end == 0 {
+        return None;
+    }
+    Some((text[..end].parse().ok(), &text[end..]))
+}
+
+/// The first number in `text` that is directly followed by " tokens".
+fn first_count_before_tokens(text: &str) -> Option<u32> {
+    let mut rest = text;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        let (number, after) = leading_number(&rest[start..])?;
+        if after.starts_with(" tokens") {
+            return number;
+        }
+        rest = after;
+    }
+    None
+}
+
+#[cfg(test)]
+#[path = "error-tests.rs"]
+mod tests;

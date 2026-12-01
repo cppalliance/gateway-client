@@ -179,7 +179,7 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// Builds a reply from a turn outcome and the model label.
+    /// Builds a reply from a turn outcome, the model label, and its metadata.
     ///
     /// # Errors
     /// `EmptyReply` for an empty batch of tool calls, and `MalformedResponse`
@@ -187,6 +187,11 @@ impl Reply {
     pub(crate) fn new(
         outcome: Outcome,
         model: impl Into<String>,
+        finish_reason: Option<String>,
+        reasoning: Option<String>,
+        usage: Option<Usage>,
+        timing: Option<ClientTiming>,
+        diagnostics: Vec<String>,
         request: Value,
         response: Value,
     ) -> Result<Reply, Error> {
@@ -194,7 +199,7 @@ impl Reply {
             if calls.is_empty() {
                 return Err(Error::empty_reply(false));
             }
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::with_capacity(calls.len());
             for call in calls {
                 if !seen.insert(call.id()) {
                     return Err(Error::malformed(format!(
@@ -207,39 +212,14 @@ impl Reply {
         Ok(Reply {
             outcome,
             model: model.into(),
-            finish_reason: None,
-            reasoning: None,
-            usage: None,
-            timing: None,
-            diagnostics: Vec::new(),
+            finish_reason,
+            reasoning,
+            usage,
+            timing,
+            diagnostics,
             request,
             response,
         })
-    }
-
-    pub(crate) fn with_finish_reason(mut self, finish_reason: String) -> Reply {
-        self.finish_reason = Some(finish_reason);
-        self
-    }
-
-    pub(crate) fn with_reasoning(mut self, reasoning: String) -> Reply {
-        self.reasoning = Some(reasoning);
-        self
-    }
-
-    pub(crate) fn with_usage(mut self, usage: Option<Usage>) -> Reply {
-        self.usage = usage;
-        self
-    }
-
-    pub(crate) fn with_timing(mut self, timing: Option<ClientTiming>) -> Reply {
-        self.timing = timing;
-        self
-    }
-
-    pub(crate) fn with_diagnostics(mut self, diagnostics: Vec<String>) -> Reply {
-        self.diagnostics = diagnostics;
-        self
     }
 
     /// What the model produced.
@@ -338,6 +318,11 @@ mod tests {
         let error = Reply::new(
             Outcome::ToolCalls(vec![call("dup"), call("dup")]),
             "m",
+            None,
+            None,
+            None,
+            None,
+            Vec::new(),
             json!({}),
             json!({}),
         )
@@ -352,8 +337,18 @@ mod tests {
 
     #[test]
     fn an_empty_batch_of_calls_is_an_empty_reply() {
-        let error = Reply::new(Outcome::ToolCalls(Vec::new()), "m", json!({}), json!({}))
-            .expect_err("an empty batch");
+        let error = Reply::new(
+            Outcome::ToolCalls(Vec::new()),
+            "m",
+            None,
+            None,
+            None,
+            None,
+            Vec::new(),
+            json!({}),
+            json!({}),
+        )
+        .expect_err("an empty batch");
         assert_eq!(error.kind, ErrorKind::EmptyReply);
     }
 }

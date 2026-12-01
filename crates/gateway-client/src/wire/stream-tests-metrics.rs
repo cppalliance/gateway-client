@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 
-use super::*;
+use super::super::*;
 use crate::reply::Usage;
 
 /// Feeds every payload into a fresh accumulator, as the read loop does.

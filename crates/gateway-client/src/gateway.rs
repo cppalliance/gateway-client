@@ -1,5 +1,5 @@
-//! Where a Gateway is and how to log in: the [`Gateway`] type and the ways to
-//! find one.
+//! Where a Gateway is and how to log in: [`Gateway`], [`GatewayEndpoint`],
+//! [`SecretString`], and the ways to find one.
 //!
 //! A program that knows the address builds a [`Gateway`] with
 //! [`Gateway::new`]. A program on the machine of a running Gateway finds it
@@ -7,15 +7,22 @@
 //! that is configured through the environment opts in with
 //! [`Gateway::find_env`] or [`Gateway::find_env_named`]. Nothing here reads
 //! the environment unless the program asks.
+//!
+//! A setup error happens before the client sends its first request. It is an
+//! [`InvalidConfig`](crate::ErrorKind::InvalidConfig) whose message names the
+//! environment variable or the rule that failed, never a key, and whose
+//! `reason` is `missing_env`, `invalid_env`, `invalid_config`, or
+//! `empty_secret`.
 
+use std::env::{self, VarError};
+use std::fmt;
 #[cfg(feature = "discovery")]
 use std::path::Path;
 
-use crate::config::{
-    GatewayEndpoint, SecretString, make_invalid_env_error, make_missing_env_error,
-};
+use url::{Host, Url};
+
 #[cfg(feature = "discovery")]
-use crate::discovery::DiscoveryFile;
+use crate::discovery::{self, DiscoveryFile};
 use crate::error::Error;
 #[cfg(feature = "discovery")]
 use crate::error::ErrorKind;
@@ -25,6 +32,153 @@ use crate::transport::GatewayChat;
 const DEFAULT_URL_VAR: &str = "RUNVIL_GATEWAY_URL";
 /// The environment variable that holds the Gateway's shared bearer key.
 const DEFAULT_KEY_VAR: &str = "RUNVIL_GATEWAY_API_KEY";
+
+/// A bearer credential whose contents never appear in `Debug` or `Display`
+/// output or in logs.
+///
+/// Wrap a secret, such as the gateway bearer key, in a `SecretString` as soon
+/// as you read it, so an accidental `{:?}` or log line cannot leak it. The
+/// key is read in exactly two places: the `Authorization` header of a
+/// request, and the entry a caller writes for a program that presents the key
+/// to the gateway itself, through [`SecretString::expose_secret`].
+#[derive(Clone)]
+pub struct SecretString(String);
+
+impl SecretString {
+    /// Wraps a secret so it is redacted everywhere it is formatted.
+    ///
+    /// # Errors
+    /// Returns an [`InvalidConfig`](crate::ErrorKind::InvalidConfig) error with the
+    /// reason `empty_secret` when `secret` is empty, so a client can never be
+    /// built to authenticate with a blank bearer credential.
+    pub fn new(secret: impl Into<String>) -> Result<SecretString, Error> {
+        let secret = secret.into();
+        if secret.is_empty() {
+            return Err(Error::setup("empty_secret", "secret must not be empty")
+                .with_summary("The secret is empty. Supply a non-empty secret."));
+        }
+        Ok(SecretString(secret))
+    }
+
+    /// Borrows the raw secret. The key is read in exactly two places: the
+    /// `Authorization` header of a request, and the entry a caller writes for
+    /// a program that presents the key to the gateway itself.
+    #[must_use]
+    pub fn expose_secret(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SecretString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretString(<redacted>)")
+    }
+}
+
+impl fmt::Display for SecretString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+/// A validated base URL for the gateway's OpenAI-compatible API (its `/v1`
+/// root).
+///
+/// Construction requires an `http` or `https` scheme and a host, so a
+/// client always points at a usable endpoint. Any trailing slash is removed
+/// so request paths join cleanly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatewayEndpoint {
+    pub(crate) url: String,
+    /// Whether the host names the local machine: `localhost`, or an IP whose
+    /// `is_loopback()` holds. Decided at construction from the parsed host.
+    loopback: bool,
+}
+
+impl GatewayEndpoint {
+    /// Validates and normalizes a gateway base URL.
+    ///
+    /// The URL is checked with a strict URL parser.
+    ///
+    /// # Errors
+    /// Returns an `invalid_config` setup error ([`InvalidConfig`](crate::ErrorKind::InvalidConfig))
+    /// when `url` fails to parse as
+    /// an absolute URL, uses a scheme other than `http` or `https`, omits the
+    /// host, embeds credentials (a `user:pass@` component), or has a query or
+    /// fragment.
+    /// A query or fragment is rejected because an API root is a bare path.
+    /// No error includes `url`, because a URL can contain a credential.
+    pub fn new(url: &str) -> Result<GatewayEndpoint, Error> {
+        let trimmed = url.trim();
+        // The parse failure's own text names the rule, never the input.
+        let parsed = Url::parse(trimmed).map_err(|error| {
+            Error::setup(
+                "invalid_config",
+                format!("gateway URL is not a valid URL: {error}"),
+            )
+        })?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(Error::setup(
+                "invalid_config",
+                "gateway URL must use the http or https scheme",
+            ));
+        }
+        let loopback = match parsed.host() {
+            None | Some(Host::Domain("")) => {
+                return Err(Error::setup("invalid_config", "gateway URL names no host"));
+            }
+            // The URL parser lowercases the host of an http(s) URL, so the
+            // literal comparison covers `LOCALHOST` too.
+            Some(Host::Domain(domain)) => domain == "localhost",
+            Some(Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        };
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(Error::setup(
+                "invalid_config",
+                "gateway URL must not embed credentials (user:pass@)",
+            ));
+        }
+        if parsed.query().is_some() || parsed.fragment().is_some() {
+            return Err(Error::setup(
+                "invalid_config",
+                "gateway URL must not include a query or fragment",
+            ));
+        }
+        // Normalized by the URL parser; trim trailing slashes in place so
+        // request paths (`{base}/chat/completions`) join cleanly without
+        // allocating a second string.
+        let mut url: String = parsed.into();
+        url.truncate(url.trim_end_matches('/').len());
+        Ok(GatewayEndpoint { url, loopback })
+    }
+
+    /// Returns the normalized base URL.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Returns whether the endpoint's host is the local machine.
+    ///
+    /// It returns `true` for `localhost`, for `127.0.0.1` and the rest of
+    /// `127.0.0.0/8`, and for `::1`. It returns `false` for every other name
+    /// or address. By default, a gateway on the local machine accepts callers
+    /// that omit the key, so [`Gateway::find_env`] makes the bearer key
+    /// optional exactly when this returns `true`.
+    #[must_use]
+    pub fn is_loopback(&self) -> bool {
+        self.loopback
+    }
+}
+
+impl TryFrom<&str> for GatewayEndpoint {
+    type Error = Error;
+
+    fn try_from(url: &str) -> Result<GatewayEndpoint, Error> {
+        GatewayEndpoint::new(url)
+    }
+}
 
 /// Where a Gateway is and how to log in: an API root and, when it needs one, a
 /// bearer key.
@@ -97,12 +251,12 @@ impl Gateway {
     /// # Errors
     /// The errors of [`Gateway::find_env`], naming `url_var` and `key_var`.
     pub fn find_env_named(url_var: &str, key_var: &str) -> Result<Gateway, Error> {
-        from_lookup(url_var, key_var, |name| match std::env::var(name) {
+        from_lookup(url_var, key_var, |name| match env::var(name) {
             Ok(value) => Ok(Some(value)),
-            Err(std::env::VarError::NotPresent) => Ok(None),
+            Err(VarError::NotPresent) => Ok(None),
             // A set-but-non-Unicode value is a real misconfiguration, surfaced
             // explicitly instead of being silently treated as "not set".
-            Err(std::env::VarError::NotUnicode(_)) => Err(make_invalid_env_error(name)),
+            Err(VarError::NotUnicode(_)) => Err(make_invalid_env_error(name)),
         })
     }
 
@@ -118,7 +272,7 @@ impl Gateway {
     /// Gateway is older than this client works with. The error says which.
     #[cfg(feature = "discovery")]
     pub fn find() -> Result<Gateway, Error> {
-        let Some(run_dir) = crate::discovery::default_run_dir() else {
+        let Some(run_dir) = discovery::default_run_dir() else {
             return Err(Error::specific(
                 ErrorKind::Unavailable,
                 "the user's home directory could not be found",
@@ -133,7 +287,7 @@ impl Gateway {
     /// The errors of [`Gateway::find`].
     #[cfg(feature = "discovery")]
     pub fn find_in(run_dir: &Path) -> Result<Gateway, Error> {
-        let Some(file) = crate::discovery::read_live(run_dir)? else {
+        let Some(file) = discovery::read_live(run_dir)? else {
             return Err(Error::specific(
                 ErrorKind::Unavailable,
                 format!(
@@ -151,7 +305,7 @@ impl Gateway {
     /// Gateway serves its API, and the file's key becomes the bearer key.
     #[cfg(feature = "discovery")]
     fn from_file(file: DiscoveryFile) -> Result<Gateway, Error> {
-        crate::discovery::check_version(&file.version)?;
+        discovery::check_version(&file.version)?;
         let endpoint = GatewayEndpoint::new(&format!("{}/v1", file.local_addr()))?;
         let key = SecretString::new(file.api_key)?;
         Ok(Gateway::new(endpoint).with_key(key))
@@ -177,6 +331,27 @@ fn from_lookup(
         None if endpoint.is_loopback() => Ok(Gateway::new(endpoint)),
         None => Err(make_missing_env_error(key_var)),
     }
+}
+
+/// The setup error for a required environment variable that is not set.
+fn make_missing_env_error(name: &str) -> Error {
+    let mut error = Error::setup(
+        "missing_env",
+        format!("missing environment variable: {name}"),
+    );
+    error.name = Some(name.into());
+    error
+}
+
+/// The setup error for an environment variable whose value is not valid
+/// Unicode.
+fn make_invalid_env_error(name: &str) -> Error {
+    let mut error = Error::setup(
+        "invalid_env",
+        format!("environment variable is set but not valid Unicode: {name}"),
+    );
+    error.name = Some(name.into());
+    error
 }
 
 #[cfg(test)]

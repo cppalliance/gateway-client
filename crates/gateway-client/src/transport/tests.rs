@@ -1,14 +1,34 @@
+#![cfg(test)]
 //! The gateway client against an axum mock gateway: environment loading,
 //! the bearer on the wire, the streamed round, and the bounds.
 
 use serde_json::Value;
 
 use super::*;
-use crate::options::Options;
+use crate::error::ErrorKind;
+use crate::request::Options;
 
 mod env;
 mod limits;
 mod streaming;
+
+impl GatewayChat {
+    /// Whether this client presents a bearer key; a test seam, because the
+    /// client never exposes the key itself.
+    pub(crate) fn has_key(&self) -> bool {
+        self.key.is_some()
+    }
+}
+
+/// Asserts `error` is a setup error for `reason`, naming `variable` when one
+/// is given, whose prose is its message.
+#[track_caller]
+pub(crate) fn assert_setup_error(error: &Error, reason: &str, variable: Option<&str>) {
+    assert_eq!(error.kind, ErrorKind::InvalidConfig, "{error:?}");
+    assert_eq!(error.reason, Some(reason), "{error:?}");
+    assert_eq!(error.name.as_deref(), variable, "{error:?}");
+    assert_eq!(error.summary, error.message, "{error:?}");
+}
 
 /// Serves `app` on a loopback port and returns its `/v1` root.
 pub(crate) async fn serve(app: axum::Router) -> String {
@@ -23,20 +43,23 @@ pub(crate) async fn serve(app: axum::Router) -> String {
 /// Serves `app` on a loopback port and returns a keyed client pointed at
 /// its `/v1` root.
 async fn client_for(app: axum::Router) -> GatewayChat {
-    GatewayChat::new(
-        GatewayEndpoint::new(&serve(app).await).expect("valid test endpoint"),
-        SecretString::new("tok").expect("non-empty test key"),
-    )
+    keyed_client(&serve(app).await)
 }
 
-/// Renders `events` as SSE `data:` lines closed by the `[DONE]` sentinel.
-pub(crate) fn sse_body(events: &[Value]) -> String {
+/// Renders `events` as SSE `data:` lines without the closing `[DONE]` sentinel.
+pub(crate) fn sse_events(events: &[Value]) -> String {
     let mut body = String::new();
     for event in events {
         body.push_str("data: ");
         body.push_str(&event.to_string());
         body.push_str("\n\n");
     }
+    body
+}
+
+/// Renders `events` as SSE `data:` lines closed by the `[DONE]` sentinel.
+pub(crate) fn sse_body(events: &[Value]) -> String {
+    let mut body = sse_events(events);
     body.push_str("data: [DONE]\n\n");
     body
 }
@@ -93,18 +116,12 @@ fn openai_options() -> Options {
 async fn spawn_raw_gateway(status: axum::http::StatusCode, body: &'static str) -> String {
     use axum::Router;
     use axum::routing::post;
-    use tokio::net::TcpListener;
 
     let app = Router::new().route(
         "/v1/chat/completions",
         post(move || async move { (status, body) }),
     );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    format!("http://{addr}/v1")
+    serve(app).await
 }
 
 /// A keyed client pointed at the `/v1` base `base`.

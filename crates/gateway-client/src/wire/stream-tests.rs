@@ -5,6 +5,12 @@ use serde_json::Value;
 use super::*;
 use crate::error::ErrorKind;
 use crate::reply::Outcome;
+use crate::transport::tests::content_chunk;
+
+#[path = "stream-tests-metrics.rs"]
+mod metrics;
+#[path = "read-tests.rs"]
+mod read;
 
 fn no_delta(_: StreamDelta) {}
 
@@ -17,13 +23,6 @@ fn accumulate(payloads: &[Value]) -> StreamAccumulator {
             .expect("fixture payloads are well-formed");
     }
     accumulator
-}
-
-fn content_chunk(text: &str) -> Value {
-    serde_json::json!({
-        "model": "qwen3-30b",
-        "choices": [{ "index": 0, "delta": { "content": text }, "finish_reason": null }]
-    })
 }
 
 #[test]
@@ -386,21 +385,26 @@ fn error_envelope_naming_a_context_limit_is_a_context_overflow() {
     );
 }
 
+const MALFORMED_CHUNKS: &[(&str, &str)] = &[
+    ("not json", "undecodable payload"),
+    ("{\"choices\":{}}", "non-array choices"),
+    (
+        "{\"choices\":[{\"index\":0,\"delta\":{\"content\":7}}]}",
+        "non-string content",
+    ),
+    (
+        "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"x\"}]}}]}",
+        "fragment without index",
+    ),
+    (
+        "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"t\",\"arguments\":123}}]}}]}",
+        "non-string tool-call arguments",
+    ),
+];
+
 #[test]
 fn malformed_chunks_are_rejected_not_skipped() {
-    let cases: [(&str, &str); 4] = [
-        ("not json", "undecodable payload"),
-        ("{\"choices\":{}}", "non-array choices"),
-        (
-            "{\"choices\":[{\"index\":0,\"delta\":{\"content\":7}}]}",
-            "non-string content",
-        ),
-        (
-            "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"x\"}]}}]}",
-            "fragment without index",
-        ),
-    ];
-    for (payload, label) in cases {
+    for &(payload, label) in MALFORMED_CHUNKS {
         let mut accumulator = StreamAccumulator::new();
         let error = accumulator.apply(payload, &no_delta).expect_err(label);
         assert_eq!(
