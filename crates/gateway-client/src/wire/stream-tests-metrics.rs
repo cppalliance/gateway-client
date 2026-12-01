@@ -40,10 +40,10 @@ fn finish_attaches_the_request_and_the_reassembled_response_as_the_raw_exchange(
     let completion = accumulator
         .finish(request.clone(), None)
         .expect("a complete turn finishes");
-    assert_eq!(completion.request(), &request);
-    assert_eq!(completion.response(), &response);
+    assert_eq!(completion.request, request);
+    assert_eq!(completion.response, response);
     assert_eq!(
-        completion.response().pointer("/choices/0/message/content"),
+        completion.response.pointer("/choices/0/message/content"),
         Some(&json!("Hello!")),
         "the response is the buffered shape a non-streaming backend returns"
     );
@@ -76,22 +76,20 @@ fn finish_merges_the_usage_section_and_the_client_clock_into_the_reply() {
         .finish(json!({ "model": "m" }), Some(client_timing()))
         .expect("a complete turn finishes");
     assert_eq!(
-        reply.usage(),
+        reply.usage,
         Some(
-            &Usage::new(20, 5, 25)
+            Usage::new(20, 5, 25)
                 .with_cached_tokens(Some(16))
                 .with_reasoning_tokens(Some(2))
         )
     );
-    assert_eq!(reply.timing(), Some(&client_timing()));
+    assert_eq!(reply.timing, Some(client_timing()));
     assert_eq!(
-        reply.response()["timings"]["predicted_n"],
-        5,
+        reply.response["timings"]["predicted_n"], 5,
         "the llama.cpp section stays in the response, unread"
     );
     assert_eq!(
-        reply.response()["metrics"]["time_to_first_token_ms"],
-        8.5,
+        reply.response["metrics"]["time_to_first_token_ms"], 8.5,
         "the vLLM section stays in the response, unread"
     );
 }
@@ -101,8 +99,8 @@ fn a_stream_with_no_usage_chunk_yields_no_usage_and_keeps_the_client_timing() {
     let reply = accumulate(&text_and_stop())
         .finish(json!({ "model": "m" }), Some(client_timing()))
         .expect("a complete turn finishes");
-    assert_eq!(reply.usage(), None);
-    assert_eq!(reply.timing(), Some(&client_timing()));
+    assert_eq!(reply.usage, None);
+    assert_eq!(reply.timing, Some(client_timing()));
 }
 
 #[test]
@@ -110,8 +108,8 @@ fn a_turn_nothing_measured_has_neither_usage_nor_timing() {
     let reply = accumulate(&text_and_stop())
         .finish(json!({ "model": "m" }), None)
         .expect("a complete turn finishes");
-    assert_eq!(reply.usage(), None);
-    assert_eq!(reply.timing(), None);
+    assert_eq!(reply.usage, None);
+    assert_eq!(reply.timing, None);
 }
 
 #[test]
@@ -121,6 +119,6 @@ fn a_malformed_usage_section_degrades_with_a_diagnostic_and_the_turn_still_finis
     let reply = accumulate(&[text, stop, summary])
         .finish(Value::Null, None)
         .expect("metadata never fails a usable turn");
-    assert_eq!(reply.usage(), None, "a malformed usage degrades");
-    assert_eq!(reply.diagnostics().len(), 1);
+    assert_eq!(reply.usage, None, "a malformed usage degrades");
+    assert_eq!(reply.diagnostics.len(), 1);
 }

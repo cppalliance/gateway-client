@@ -140,19 +140,21 @@ fn finish_normalizes_the_turn_and_returns_the_metadata() {
     let completion = accumulator
         .finish(request.clone(), None)
         .expect("a streamed text turn finishes");
-    match completion.outcome() {
+    match &completion.outcome {
         Outcome::Text(text) => assert_eq!(text, "Hello!"),
         other @ Outcome::ToolCalls(_) => panic!("expected text, got {other:?}"),
     }
-    assert_eq!(completion.finish_reason(), Some("stop"));
+    assert_eq!(completion.finish_reason.as_deref(), Some("stop"));
     assert_eq!(
-        completion.model(),
-        "m",
+        completion.model, "m",
         "the label is the requested model, not the body's"
     );
-    assert_eq!(completion.usage().map(|usage| usage.total_tokens), Some(10));
-    assert!(completion.timing().is_none());
-    assert_eq!(completion.request(), &request);
+    assert_eq!(
+        completion.usage.as_ref().map(|usage| usage.total_tokens),
+        Some(10)
+    );
+    assert!(completion.timing.is_none());
+    assert_eq!(completion.request, request);
 }
 
 #[test]
@@ -219,11 +221,11 @@ fn finish_returns_truncated_text_with_its_finish_reason() {
     ])
     .finish(Value::Null, None)
     .expect("truncated text is still a product");
-    match completion.outcome() {
+    match &completion.outcome {
         Outcome::Text(text) => assert_eq!(text, "partial answ"),
         other @ Outcome::ToolCalls(_) => panic!("expected text, got {other:?}"),
     }
-    assert_eq!(completion.finish_reason(), Some("length"));
+    assert_eq!(completion.finish_reason.as_deref(), Some("length"));
 }
 
 #[test]

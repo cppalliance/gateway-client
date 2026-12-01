@@ -85,7 +85,7 @@ async fn a_streamed_round_returns_text_usage_and_client_timing() {
         )
         .await
         .expect("a streamed text turn completes");
-    match reply.outcome() {
+    match &reply.outcome {
         Outcome::Text(text) => assert_eq!(text, "Hello!"),
         other @ Outcome::ToolCalls(_) => panic!("expected text, got {other:?}"),
     }
@@ -97,16 +97,16 @@ async fn a_streamed_round_returns_text_usage_and_client_timing() {
         ],
         "each content fragment reaches the callback live, in order"
     );
-    assert_eq!(reply.finish_reason(), Some("stop"));
+    assert_eq!(reply.finish_reason.as_deref(), Some("stop"));
     assert_eq!(
-        reply.model(),
-        "m",
+        reply.model, "m",
         "the label is the requested model, not the body's `qwen3-30b`"
     );
-    let usage = reply.usage().expect("usage from the final chunk");
+    let usage = reply.usage.as_ref().expect("usage from the final chunk");
     assert_eq!(usage.total_tokens, 10);
     let timing = reply
-        .timing()
+        .timing
+        .as_ref()
         .expect("the streaming transport measures its own clock");
     assert!(
         timing.ttft_ms.is_some_and(|ttft| ttft >= 0.0),
@@ -117,16 +117,14 @@ async fn a_streamed_round_returns_text_usage_and_client_timing() {
         "mean ITL is measured with two delta chunks: {timing:?}"
     );
     assert!(timing.e2e_ms >= 0.0);
-    assert_eq!(reply.request()["messages"][0]["content"], "hi");
-    assert_eq!(reply.request()["stream"], true);
+    assert_eq!(reply.request["messages"][0]["content"], "hi");
+    assert_eq!(reply.request["stream"], true);
     assert_eq!(
-        reply.response()["choices"][0]["message"]["content"],
-        "Hello!",
+        reply.response["choices"][0]["message"]["content"], "Hello!",
         "the response is the reassembled buffered body"
     );
     assert_eq!(
-        reply.response()["timings"]["predicted_n"],
-        3,
+        reply.response["timings"]["predicted_n"], 3,
         "the llama.cpp timings extension stays in the response, unread"
     );
 }

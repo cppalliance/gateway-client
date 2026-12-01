@@ -1,8 +1,6 @@
 //! What the client returns for one round: plain data, with nothing from
 //! the Runvil Engine.
 
-use std::collections::HashSet;
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -152,117 +150,27 @@ impl ClientTiming {
 /// The finished reply of one round.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reply {
-    outcome: Outcome,
-    model: String,
-    finish_reason: Option<String>,
-    reasoning: Option<String>,
-    usage: Option<Usage>,
-    timing: Option<ClientTiming>,
-    diagnostics: Vec<String>,
-    request: Value,
-    response: Value,
-}
-
-impl Reply {
-    /// Builds a reply from a turn outcome, the model label, and its metadata.
-    ///
-    /// # Errors
-    /// `EmptyReply` for an empty batch of tool calls, and `MalformedResponse`
-    /// when two calls in the batch share an id.
-    pub(crate) fn new(
-        outcome: Outcome,
-        model: impl Into<String>,
-        finish_reason: Option<String>,
-        reasoning: Option<String>,
-        usage: Option<Usage>,
-        timing: Option<ClientTiming>,
-        diagnostics: Vec<String>,
-        request: Value,
-        response: Value,
-    ) -> Result<Reply, Error> {
-        if let Outcome::ToolCalls(calls) = &outcome {
-            if calls.is_empty() {
-                return Err(Error::empty_reply(false));
-            }
-            let mut seen = HashSet::with_capacity(calls.len());
-            for call in calls {
-                if !seen.insert(call.id.as_str()) {
-                    return Err(Error::malformed(format!(
-                        "duplicate tool call id {:?} within one turn",
-                        call.id
-                    )));
-                }
-            }
-        }
-        Ok(Reply {
-            outcome,
-            model: model.into(),
-            finish_reason,
-            reasoning,
-            usage,
-            timing,
-            diagnostics,
-            request,
-            response,
-        })
-    }
-
     /// What the model produced.
-    #[must_use]
-    pub fn outcome(&self) -> &Outcome {
-        &self.outcome
-    }
-
+    pub outcome: Outcome,
     /// The model the request named, or the one the response named when the
     /// request named none.
-    #[must_use]
-    pub fn model(&self) -> &str {
-        &self.model
-    }
-
-    /// The `finish_reason` of the reply, when the server sent one.
-    #[must_use]
-    pub fn finish_reason(&self) -> Option<&str> {
-        self.finish_reason.as_deref()
-    }
-
+    pub model: String,
+    /// The `finish_reason`, when the server sent one.
+    pub finish_reason: Option<String>,
     /// Reasoning text from the server. It is never promoted into the answer.
-    #[must_use]
-    pub fn reasoning(&self) -> Option<&str> {
-        self.reasoning.as_deref()
-    }
-
+    pub reasoning: Option<String>,
     /// Token counts, when the server reported usage.
-    #[must_use]
-    pub fn usage(&self) -> Option<&Usage> {
-        self.usage.as_ref()
-    }
-
+    pub usage: Option<Usage>,
     /// Timing the client measured on its own clock.
-    #[must_use]
-    pub fn timing(&self) -> Option<&ClientTiming> {
-        self.timing.as_ref()
-    }
-
+    pub timing: Option<ClientTiming>,
     /// One line for each part of the response that was present but unusable,
     /// and for a response that named no model.
-    #[must_use]
-    pub fn diagnostics(&self) -> &[String] {
-        &self.diagnostics
-    }
-
+    pub diagnostics: Vec<String>,
     /// The request body that was sent.
-    #[must_use]
-    pub fn request(&self) -> &Value {
-        &self.request
-    }
-
+    pub request: Value,
     /// The response, reassembled into the buffered chat-completion shape when
     /// it streamed.
-    #[must_use]
-    pub fn response(&self) -> &Value {
-        &self.response
-    }
+    pub response: Value,
 }
 
 #[cfg(test)]
@@ -271,10 +179,6 @@ mod tests {
 
     use super::*;
     use crate::error::ErrorKind;
-
-    fn call(id: &str) -> ToolCall {
-        ToolCall::from_parts(id, "fetch", json!({})).expect("a whole call")
-    }
 
     #[test]
     fn a_blank_id_is_a_malformed_reply_with_its_specific() {
@@ -296,44 +200,5 @@ mod tests {
                 .summary
                 .ends_with("tool call arguments were not a JSON object")
         );
-    }
-
-    #[test]
-    fn two_calls_with_one_id_are_refused() {
-        let error = Reply::new(
-            Outcome::ToolCalls(vec![call("dup"), call("dup")]),
-            "m",
-            None,
-            None,
-            None,
-            None,
-            Vec::new(),
-            json!({}),
-            json!({}),
-        )
-        .expect_err("a duplicate id");
-        assert_eq!(error.kind, ErrorKind::MalformedResponse);
-        assert!(
-            error
-                .summary
-                .ends_with("duplicate tool call id \"dup\" within one turn")
-        );
-    }
-
-    #[test]
-    fn an_empty_batch_of_calls_is_an_empty_reply() {
-        let error = Reply::new(
-            Outcome::ToolCalls(Vec::new()),
-            "m",
-            None,
-            None,
-            None,
-            None,
-            Vec::new(),
-            json!({}),
-            json!({}),
-        )
-        .expect_err("an empty batch");
-        assert_eq!(error.kind, ErrorKind::EmptyReply);
     }
 }

@@ -256,7 +256,7 @@ async fn a_steady_stream_longer_than_the_timeout_completes() {
         )
         .await
         .expect("a stream that keeps arriving is not timed out");
-    match completion.outcome() {
+    match &completion.outcome {
         Outcome::Text(text) => assert_eq!(text, "tick".repeat(5).as_str()),
         other @ Outcome::ToolCalls(_) => panic!("expected text, got {other:?}"),
     }
@@ -284,7 +284,7 @@ async fn a_single_event_trickled_past_the_timeout_completes() {
         )
         .await
         .expect("every received piece restarts the timeout");
-    match completion.outcome() {
+    match &completion.outcome {
         Outcome::Text(text) => assert_eq!(text, "trickled"),
         other @ Outcome::ToolCalls(_) => panic!("expected text, got {other:?}"),
     }

@@ -300,16 +300,15 @@ impl core::marker::UnsafeUnpin for gateway_client::Options
 impl core::panic::unwind_safe::RefUnwindSafe for gateway_client::Options
 impl core::panic::unwind_safe::UnwindSafe for gateway_client::Options
 pub struct gateway_client::Reply
-impl gateway_client::Reply
-pub fn gateway_client::Reply::diagnostics(&self) -> &[alloc::string::String]
-pub fn gateway_client::Reply::finish_reason(&self) -> core::option::Option<&str>
-pub fn gateway_client::Reply::model(&self) -> &str
-pub fn gateway_client::Reply::outcome(&self) -> &gateway_client::Outcome
-pub fn gateway_client::Reply::reasoning(&self) -> core::option::Option<&str>
-pub fn gateway_client::Reply::request(&self) -> &serde_json::value::Value
-pub fn gateway_client::Reply::response(&self) -> &serde_json::value::Value
-pub fn gateway_client::Reply::timing(&self) -> core::option::Option<&gateway_client::ClientTiming>
-pub fn gateway_client::Reply::usage(&self) -> core::option::Option<&gateway_client::Usage>
+pub gateway_client::Reply::diagnostics: alloc::vec::Vec<alloc::string::String>
+pub gateway_client::Reply::finish_reason: core::option::Option<alloc::string::String>
+pub gateway_client::Reply::model: alloc::string::String
+pub gateway_client::Reply::outcome: gateway_client::Outcome
+pub gateway_client::Reply::reasoning: core::option::Option<alloc::string::String>
+pub gateway_client::Reply::request: serde_json::value::Value
+pub gateway_client::Reply::response: serde_json::value::Value
+pub gateway_client::Reply::timing: core::option::Option<gateway_client::ClientTiming>
+pub gateway_client::Reply::usage: core::option::Option<gateway_client::Usage>
 impl core::clone::Clone for gateway_client::Reply
 pub fn gateway_client::Reply::clone(&self) -> gateway_client::Reply
 impl core::cmp::PartialEq for gateway_client::Reply

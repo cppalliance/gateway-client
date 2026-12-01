@@ -127,10 +127,10 @@ fn read_completion_stream_reassembles_the_turn_and_times_it_on_the_injected_cloc
         now,
     ))
     .expect("a whole stream reassembles");
-    assert_eq!(completion.outcome(), &Outcome::Text("hello".to_owned()));
-    assert_eq!(completion.finish_reason(), Some("stop"));
+    assert_eq!(completion.outcome, Outcome::Text("hello".to_owned()));
+    assert_eq!(completion.finish_reason.as_deref(), Some("stop"));
     assert_eq!(seen.borrow().len(), 2, "one live delta per text fragment");
-    let timing = completion.timing().expect("timing is measured");
+    let timing = completion.timing.as_ref().expect("timing is measured");
     // Rounding makes every timing a whole microsecond, so the serialized
     // text is exact and short: there is no epsilon left to choose.
     assert_eq!(
@@ -138,8 +138,8 @@ fn read_completion_stream_reassembles_the_turn_and_times_it_on_the_injected_cloc
         r#"{"ttft_ms":10.0,"mean_itl_ms":10.0,"e2e_ms":30.0}"#
     );
     assert_eq!(
-        completion.request(),
-        &json!({ "model": "m" }),
+        completion.request,
+        json!({ "model": "m" }),
         "the completion carries back the request body the transport sent"
     );
 }
@@ -169,13 +169,12 @@ fn read_completion_stream_labels_the_completion_with_the_model_its_request_named
         ))
         .expect("a whole stream reassembles");
         assert_eq!(
-            completion.model(),
-            "routed-to",
+            completion.model, "routed-to",
             "the label is the requested model, whatever the body named ({body_model:?})"
         );
         if body_model.is_none() {
             assert_eq!(
-                completion.diagnostics(),
+                completion.diagnostics,
                 ["completion response named no string `model`; labeled with the requested model"],
                 "the diagnostic says where the label came from"
             );
@@ -220,7 +219,7 @@ fn read_completion_stream_rounds_timings_to_microseconds_for_the_log() {
         now,
     ))
     .expect("a whole stream reassembles");
-    let timing = completion.timing().expect("timing is measured");
+    let timing = completion.timing.as_ref().expect("timing is measured");
     let text = serde_json::to_string(timing).expect("timing serializes");
     assert_eq!(
         text, r#"{"ttft_ms":1234.568,"mean_itl_ms":333.333,"e2e_ms":3703.704}"#,

@@ -26,11 +26,11 @@ async fn main() -> Result<(), gateway_client::Error> {
         )
         .await?;
     println!();
-    match reply.outcome() {
+    match &reply.outcome {
         Outcome::Text(_) => {}
         Outcome::ToolCalls(calls) => println!("the model asked for {} tool calls", calls.len()),
     }
-    if let Some(usage) = reply.usage() {
+    if let Some(usage) = &reply.usage {
         println!(
             "{} prompt tokens, {} reply tokens",
             usage.prompt_tokens, usage.completion_tokens

@@ -511,17 +511,17 @@ impl StreamAccumulator {
             Some(Value::String(model)) => model.clone(),
             _ => metadata.model,
         };
-        Reply::new(
-            turn.outcome,
+        Ok(Reply {
+            outcome: turn.outcome,
             model,
-            turn.finish_reason,
-            turn.reasoning_content,
-            metadata.usage,
-            client_timing,
-            metadata.diagnostics,
-            request_body,
-            response_body,
-        )
+            finish_reason: turn.finish_reason,
+            reasoning: turn.reasoning_content,
+            usage: metadata.usage,
+            timing: client_timing,
+            diagnostics: metadata.diagnostics,
+            request: request_body,
+            response: response_body,
+        })
     }
 
     /// Reassembles the accumulation into the buffered chat-completion body

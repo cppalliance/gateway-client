@@ -12,9 +12,9 @@
 //!
 //! Each parsed call is built with [`ToolCall::from_parts`], so the neutral
 //! checks (blank id, blank name, non-object arguments) run on every decoded
-//! call; the duplicate-id check runs when the read loop builds the
-//! [`Reply`](crate::Reply) from the batch. Either refusal of decoded parts is
-//! reported as a `MalformedResponse`.
+//! call, and [`parse_openai_tool_calls`] checks that no two calls in the batch
+//! share an id. Either refusal of decoded parts is reported as a
+//! `MalformedResponse`.
 //!
 //! Beside the strict turn parse, [`response_metadata`] leniently parses the
 //! body's call metadata - the serving `model` and the `usage` token
@@ -22,6 +22,8 @@
 //! `None` with a returned diagnostic naming it. The timing extensions of
 //! llama.cpp and vLLM stay in the reassembled response, for a caller that
 //! wants them.
+
+use std::collections::HashSet;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -181,6 +183,15 @@ fn parse_openai_tool_calls(raw_calls: &[Value]) -> Result<Vec<ToolCall>, Error> 
             }
         };
         calls.push(ToolCall::from_parts(id, name, arguments)?);
+    }
+    let mut seen = HashSet::with_capacity(calls.len());
+    for call in &calls {
+        if !seen.insert(call.id.as_str()) {
+            return Err(Error::malformed(format!(
+                "duplicate tool call id {:?} within one turn",
+                call.id
+            )));
+        }
     }
     Ok(calls)
 }
@@ -562,6 +573,25 @@ mod tests {
                 "{label}: {error:?}"
             );
         }
+    }
+
+    #[test]
+    fn duplicate_tool_call_ids_are_malformed() {
+        let body = one_choice(json!({
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+                { "id": "dup", "type": "function", "function": { "name": "a", "arguments": "{}" } },
+                { "id": "dup", "type": "function", "function": { "name": "b", "arguments": "{}" } }
+            ]
+        }));
+        let error = normalize(&body).expect_err("a duplicate id");
+        assert_eq!(error.kind, ErrorKind::MalformedResponse);
+        assert!(
+            error
+                .summary
+                .ends_with("duplicate tool call id \"dup\" within one turn")
+        );
     }
 
     #[test]
