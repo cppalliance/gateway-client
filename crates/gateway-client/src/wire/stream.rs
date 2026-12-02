@@ -6,7 +6,7 @@
 //! caller-supplied async chunk closure. [`SseScanner`] splits the raw byte
 //! stream into `data:` payloads, and [`StreamAccumulator`] folds those
 //! payloads back into the buffered chat-completion body shape, then
-//! [`finishes`](StreamAccumulator::finish) it into a [`Reply`]. The strict
+//! [`finishes`](StreamAccumulator::finish) it into a [`Completion`]. The strict
 //! turn rules stay in [`super::parse`]: the accumulator only reassembles, so
 //! streamed and buffered turns are judged by one rule set.
 //!
@@ -17,29 +17,13 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use gateway_types::{
+    CallMetrics, ClientTiming, Completion, Delta, Error, RawExchange, escape_controls,
+    make_classify_stream_error,
+};
 use serde_json::{Map, Value, json};
 
-use super::parse::{normalize, response_metadata};
-use crate::error::{Error, make_classify_stream_error};
-use crate::reply::{ClientTiming, Reply};
-
-/// One piece of a streamed model reply, delivered as it arrives.
-///
-/// The client passes each piece to the caller's callback as soon as it
-/// decodes the piece from the stream. Answer text and reasoning arrive as
-/// separate variants, so a caller can show them differently.
-///
-/// The client buffers tool-call fragments until the whole batch of tool
-/// calls is complete and validated. They appear only in the finished
-/// completion.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StreamDelta {
-    /// A fragment of the assistant's answer text.
-    Text(String),
-    /// A fragment of the model's reasoning text. It stays separate from the
-    /// answer.
-    Reasoning(String),
-}
+use crate::wire::parse::{decoded_parts, normalize, response_metadata};
 
 /// Reads a whole response body from `next_chunk`, refusing it once it would
 /// exceed `cap` bytes.
@@ -56,7 +40,7 @@ pub enum StreamDelta {
 /// force an unbounded allocation before the body is decoded.
 ///
 /// # Errors
-/// Returns an [`Error`] with kind `MalformedResponse` when the body would
+/// Returns an [`Error`] with code `MalformedResponse` when the body would
 /// exceed `cap`, and the source's own error when a read fails.
 pub(crate) async fn read_body_capped<C: AsRef<[u8]>>(
     mut next_chunk: impl AsyncFnMut() -> Result<Option<C>, Error>,
@@ -89,27 +73,28 @@ pub(crate) async fn read_body_capped<C: AsRef<[u8]>>(
 }
 
 /// Reads a streamed model reply from `next_chunk` and assembles it into a
-/// [`Reply`].
+/// [`Completion`].
 ///
 /// The reply arrives as server-sent events (SSE). The function reads
 /// events until the `[DONE]` sentinel and fails if the stream exceeds
-/// `max_bytes` bytes. It passes each [`StreamDelta`] to `on_delta` as soon
+/// `max_bytes` bytes. It passes each [`Delta`] to `on_delta` as soon
 /// as it is decoded, so a caller can show the reply as it arrives. The
-/// returned reply holds the whole turn either way.
+/// returned completion holds the whole turn either way.
 ///
 /// `request_body` is the body the transport sent, as
-/// [`build_request_body`](crate::request::build_request_body) returned it.
-/// The reply holds it, so a caller that records a round has exactly what was
-/// sent. The reply is labeled with the model that `request_body` names.
+/// [`build_request_body`](gateway_types::build_request_body) returned it.
+/// The completion holds it in its [`RawExchange`], so a caller that records a
+/// round has exactly what was sent. The completion is labeled with the model
+/// that `request_body` names.
 ///
 /// `started` is the transport's clock reading from just before it sent
-/// the request, and `now` reads that same clock. The reply's
+/// the request, and `now` reads that same clock. The completion's
 /// [`ClientTiming`] holds three figures measured against them: time to
 /// first token, mean inter-token latency, and end-to-end time. It takes
 /// every clock reading from `started` and `now`.
 ///
 /// # Errors
-/// Returns an [`Error`] with kind `MalformedResponse` when the stream
+/// Returns an [`Error`] with code `MalformedResponse` when the stream
 /// exceeds `max_bytes` or ends before the sentinel, and the source's own
 /// error when a read fails. Also returns the error that reassembling the
 /// reply raises for a malformed chunk, a mid-stream error envelope, a
@@ -118,10 +103,10 @@ pub(crate) async fn read_completion_stream<C: AsRef<[u8]>>(
     mut next_chunk: impl AsyncFnMut() -> Result<Option<C>, Error>,
     request_body: Value,
     max_bytes: u64,
-    on_delta: impl Fn(StreamDelta),
+    on_delta: impl Fn(Delta),
     started: Instant,
     now: impl Fn() -> Instant,
-) -> Result<Reply, Error> {
+) -> Result<Completion, Error> {
     let mut scanner = SseScanner::new();
     let mut accumulator = StreamAccumulator::new();
     let mut received: u64 = 0;
@@ -308,7 +293,7 @@ impl StreamAccumulator {
     /// shape, and the [`make_classify_stream_error`] result when the payload is
     /// a mid-stream error envelope (`Transport` unless its text names a
     /// known cause).
-    fn apply(&mut self, data: &str, on_delta: &impl Fn(StreamDelta)) -> Result<Applied, Error> {
+    fn apply(&mut self, data: &str, on_delta: &impl Fn(Delta)) -> Result<Applied, Error> {
         if data == "[DONE]" {
             return Ok(Applied::Done);
         }
@@ -362,11 +347,7 @@ impl StreamAccumulator {
     }
 
     /// Applies one streamed choice, returning whether it held content.
-    fn apply_choice(
-        &mut self,
-        choice: Value,
-        on_delta: &impl Fn(StreamDelta),
-    ) -> Result<bool, Error> {
+    fn apply_choice(&mut self, choice: Value, on_delta: &impl Fn(Delta)) -> Result<bool, Error> {
         let Value::Object(mut choice) = choice else {
             return Err(Error::malformed("stream choice had no integer index"));
         };
@@ -401,14 +382,14 @@ impl StreamAccumulator {
             && !text.is_empty()
         {
             held = true;
-            on_delta(StreamDelta::Text(text));
+            on_delta(Delta::Text(text));
         }
         for key in ["reasoning_content", "reasoning", "thinking"] {
             if let Some(text) = append_string_fragment(&mut delta, key, &mut self.reasoning)?
                 && !text.is_empty()
             {
                 held = true;
-                on_delta(StreamDelta::Reasoning(text));
+                on_delta(Delta::Reasoning(text));
             }
         }
         match delta.get("tool_calls") {
@@ -473,16 +454,16 @@ impl StreamAccumulator {
         Ok(())
     }
 
-    /// Finishes the accumulation into the [`Reply`] the turn produced:
+    /// Finishes the accumulation into the [`Completion`] the turn produced:
     /// the truncation rule, the strict turn normalizer, and the lenient
     /// metadata parser, in that order. `request_body` is the body the
-    /// transport sent; the reply is labeled with the model it names, in place
-    /// of the name the response gave, and holds both bodies, the request and
-    /// the reassembled response, for a caller that records them.
+    /// transport sent; the completion is labeled with the model it names, in
+    /// place of the name the response gave, and holds both bodies, the request
+    /// and the reassembled response, in its [`RawExchange`].
     /// `client_timing` is what the transport measured on its own clock.
     ///
     /// # Errors
-    /// Returns an [`Error`] with kind `MalformedResponse` when a
+    /// Returns an [`Error`] with code `MalformedResponse` when a
     /// tool-call batch was cut short by a `length` or `content_filter`
     /// finish (partial arguments must not execute), the normalizer's own
     /// errors (`EmptyReply` for a turn with neither non-empty tool calls nor
@@ -492,7 +473,7 @@ impl StreamAccumulator {
         self,
         request_body: Value,
         client_timing: Option<ClientTiming>,
-    ) -> Result<Reply, Error> {
+    ) -> Result<Completion, Error> {
         // The truncation rule runs before normalization: a tool-call batch
         // cut short by `length` or `content_filter` may hold partial JSON
         // arguments, and partial arguments must not execute.
@@ -511,17 +492,27 @@ impl StreamAccumulator {
             Some(Value::String(model)) => model.clone(),
             _ => metadata.model,
         };
-        Ok(Reply {
-            outcome: turn.outcome,
-            model,
-            finish_reason: turn.finish_reason,
-            reasoning: turn.reasoning_content,
-            usage: metadata.usage,
-            timing: client_timing,
-            diagnostics: metadata.diagnostics,
-            request: request_body,
-            response: response_body,
-        })
+        let mut completion = Completion::from_result(turn.outcome, model).map_err(decoded_parts)?;
+        let measured = metadata.usage.is_some()
+            || metadata.llama.is_some()
+            || metadata.vllm.is_some()
+            || client_timing.is_some();
+        let metrics = CallMetrics::new()
+            .with_usage(metadata.usage)
+            .with_llama(metadata.llama)
+            .with_vllm(metadata.vllm)
+            .with_client(client_timing);
+        completion = completion.with_metadata_diagnostics(metadata.diagnostics);
+        if let Some(reason) = turn.finish_reason {
+            completion = completion.with_finish_reason(reason);
+        }
+        if let Some(reasoning) = turn.reasoning_content {
+            completion = completion.with_reasoning_content(reasoning);
+        }
+        if measured {
+            completion = completion.with_metrics(metrics);
+        }
+        Ok(completion.with_raw(RawExchange::new(request_body, response_body)))
     }
 
     /// Reassembles the accumulation into the buffered chat-completion body
@@ -586,38 +577,6 @@ fn append_string_fragment(
             "stream delta `{key}` was present but not a string"
         ))),
     }
-}
-
-/// Truncates a backend response body and escapes its control characters so it
-/// is safe to show in a diagnostic.
-///
-/// The function keeps the first `max` characters of `body`. It replaces each
-/// control character among them, including newlines and carriage returns, with
-/// its escaped form, such as `\n` or `\u{1b}`. Escaping can make the result
-/// longer than `max` characters. An empty body returns the fixed marker
-/// `(empty body)`.
-///
-/// The escaping stops a backend body from forging log lines or slipping
-/// terminal control sequences into a diagnostic.
-///
-/// A transport passes the error body of a response with a failure status
-/// through this function before it hands the body to the failure classifier.
-/// Every transport therefore truncates and escapes a backend body by the same
-/// rule.
-#[must_use]
-pub fn escape_controls(body: &str, max: usize) -> String {
-    if body.is_empty() {
-        return "(empty body)".to_owned();
-    }
-    let mut escaped = String::with_capacity(body.len().min(max));
-    for ch in body.chars().take(max) {
-        if ch.is_control() {
-            escaped.extend(ch.escape_default());
-        } else {
-            escaped.push(ch);
-        }
-    }
-    escaped
 }
 
 #[cfg(test)]

@@ -11,17 +11,25 @@ gateway-client = { version = "0.1.0", git = "https://github.com/cppalliance/gate
 ## Example
 
 ```rust
-use gateway_client::{GatewayChat, GatewayEndpoint, Message, Options, Outcome, Role, SecretString};
+use gateway_client::{
+    CompletionOptions, CompletionResult, GatewayClient, GatewayEndpoint, Message, Role,
+    SecretString,
+};
 
-let client = GatewayChat::new(
+let client = GatewayClient::new(
     GatewayEndpoint::new("http://127.0.0.1:8081/v1")?,
     SecretString::new("the-servers-key")?,
 );
 let messages = [Message::text(Role::User, "Why is the sky blue?")];
-let reply = client
-    .complete(&messages, None, &Options::new("qwen3-30b"), |_piece| {})
+let completion = client
+    .complete(
+        &messages,
+        None,
+        &CompletionOptions::new("qwen3-30b"),
+        |_piece| {},
+    )
     .await?;
-if let Outcome::Text(answer) = reply.outcome() {
+if let CompletionResult::Text(answer) = completion.result() {
     println!("{answer}");
 }
 ```

@@ -1,18 +1,19 @@
 #![cfg(test)]
 //! The gateway client against an axum mock gateway: environment loading,
-//! the bearer on the wire, the streamed round, and the bounds.
+//! the bearer on the wire, the streamed round, the catalog fetch, and the
+//! bounds.
 
+use gateway_types::{CompletionOptions, Error, ErrorCode, ErrorFact};
 use serde_json::Value;
 
 use super::*;
-use crate::error::ErrorKind;
-use crate::request::Options;
 
+mod catalog;
 mod env;
 mod limits;
 mod streaming;
 
-impl GatewayChat {
+impl GatewayClient {
     /// Whether this client presents a bearer key; a test seam, because the
     /// client never exposes the key itself.
     pub(crate) fn has_key(&self) -> bool {
@@ -24,10 +25,18 @@ impl GatewayChat {
 /// is given, whose prose is its message.
 #[track_caller]
 pub(crate) fn assert_setup_error(error: &Error, reason: &str, variable: Option<&str>) {
-    assert_eq!(error.kind, ErrorKind::InvalidConfig, "{error:?}");
-    assert_eq!(error.reason, Some(reason), "{error:?}");
-    assert_eq!(error.name.as_deref(), variable, "{error:?}");
-    assert_eq!(error.summary, error.message, "{error:?}");
+    assert_eq!(error.code, ErrorCode::InvalidValue, "{error:?}");
+    assert_eq!(
+        error.facts.get(&ErrorFact::Reason).and_then(Value::as_str),
+        Some(reason),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.facts.get(&ErrorFact::Name).and_then(Value::as_str),
+        variable,
+        "{error:?}"
+    );
+    assert_eq!(error.prose, error.message, "{error:?}");
 }
 
 /// Serves `app` on a loopback port and returns its `/v1` root.
@@ -42,7 +51,7 @@ pub(crate) async fn serve(app: axum::Router) -> String {
 
 /// Serves `app` on a loopback port and returns a keyed client pointed at
 /// its `/v1` root.
-async fn client_for(app: axum::Router) -> GatewayChat {
+async fn client_for(app: axum::Router) -> GatewayClient {
     keyed_client(&serve(app).await)
 }
 
@@ -85,7 +94,7 @@ pub(crate) fn sse_app(body: String) -> axum::Router {
 
 /// A client pointed at a mock gateway that answers every completion with
 /// the given SSE body.
-async fn sse_client(body: String) -> GatewayChat {
+async fn sse_client(body: String) -> GatewayClient {
     client_for(sse_app(body)).await
 }
 
@@ -107,8 +116,8 @@ fn ok_stream() -> String {
     ])
 }
 
-fn openai_options() -> Options {
-    Options::new("m")
+fn openai_options() -> CompletionOptions {
+    CompletionOptions::new("m")
 }
 
 /// Spawns a gateway that answers `/v1/chat/completions` with a fixed status
@@ -125,8 +134,8 @@ async fn spawn_raw_gateway(status: axum::http::StatusCode, body: &'static str) -
 }
 
 /// A keyed client pointed at the `/v1` base `base`.
-fn keyed_client(base: &str) -> GatewayChat {
-    GatewayChat::new(
+fn keyed_client(base: &str) -> GatewayClient {
+    GatewayClient::new(
         GatewayEndpoint::new(base).expect("valid endpoint"),
         SecretString::new("tok").expect("non-empty test key"),
     )

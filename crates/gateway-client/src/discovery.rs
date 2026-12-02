@@ -18,9 +18,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use gateway_types::{Error, ErrorCode};
 use serde::Deserialize;
-
-use crate::error::{Error, ErrorKind};
 
 mod liveness;
 mod sys;
@@ -100,7 +99,7 @@ impl DiscoveryFile {
     /// returning `None` when no file exists.
     ///
     /// # Errors
-    /// Returns an [`ErrorKind::Unavailable`] error when the file exists but
+    /// Returns an [`ErrorCode::Unavailable`] error when the file exists but
     /// cannot be read, is not valid JSON, or fails validation.
     fn read(run_dir: &Path) -> Result<Option<DiscoveryFile>, Error> {
         let path = gateway_discovery_file_path(run_dir);
@@ -109,19 +108,19 @@ impl DiscoveryFile {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => {
                 return Err(Error::specific(
-                    ErrorKind::Unavailable,
+                    ErrorCode::Unavailable,
                     format!("read {}", path.display()),
                 )
                 .with_cause(&error));
             }
         };
         let file: DiscoveryFile = serde_json::from_str(&raw).map_err(|source| {
-            Error::specific(ErrorKind::Unavailable, format!("parse {}", path.display()))
+            Error::specific(ErrorCode::Unavailable, format!("parse {}", path.display()))
                 .with_cause(&source)
         })?;
         if let Some(reason) = file.validation_error() {
             return Err(Error::specific(
-                ErrorKind::Unavailable,
+                ErrorCode::Unavailable,
                 format!(
                     "invalid gateway discovery file {}: {reason}",
                     path.display()
@@ -173,7 +172,7 @@ pub(crate) fn read_live(run_dir: &Path) -> Result<Option<DiscoveryFile>, Error> 
     match liveness::prove_live(file) {
         Ok(file) => Ok(Some(file)),
         Err(reason) => Err(Error::specific(
-            ErrorKind::Unavailable,
+            ErrorCode::Unavailable,
             format!("the gateway discovery file is stale: {reason}"),
         )),
     }
@@ -184,14 +183,14 @@ pub(crate) fn read_live(run_dir: &Path) -> Result<Option<DiscoveryFile>, Error> 
 pub(crate) fn check_version(version: &str) -> Result<(), Error> {
     let Some(found) = parse_version(version) else {
         return Err(Error::specific(
-            ErrorKind::Unavailable,
+            ErrorCode::Unavailable,
             format!("the gateway reports version {version:?}, which is not major.minor.patch"),
         ));
     };
     if found < MIN_GATEWAY_VERSION {
         let (major, minor, patch) = MIN_GATEWAY_VERSION;
         return Err(Error::specific(
-            ErrorKind::Unavailable,
+            ErrorCode::Unavailable,
             format!(
                 "the gateway is too old: it is {version}, and this client needs \
                  {major}.{minor}.{patch} or newer"
@@ -213,6 +212,8 @@ fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
 
 #[cfg(test)]
 mod tests {
+    use gateway_types::phrase;
+
     use super::*;
 
     fn valid_file() -> DiscoveryFile {
@@ -319,17 +320,17 @@ mod tests {
         let json_cause = serde_json::from_str::<DiscoveryFile>("not json")
             .expect_err("`not json` fails to parse")
             .to_string();
-        assert_eq!(error.kind, ErrorKind::Unavailable);
+        assert_eq!(error.code, ErrorCode::Unavailable);
         assert_eq!(
-            error.summary,
+            error.prose,
             format!(
                 "{}: parse {}",
-                ErrorKind::Unavailable.phrase(),
+                phrase(ErrorCode::Unavailable),
                 path.display()
             )
         );
         assert!(
-            error.message.contains(&json_cause) && !error.summary.contains(&json_cause),
+            error.message.contains(&json_cause) && !error.prose.contains(&json_cause),
             "the JSON cause belongs in the message only: {error:?}"
         );
     }
@@ -343,16 +344,16 @@ mod tests {
         let json = json_of(&file);
         fs::write(&path, json).expect("write fixture");
         let error = DiscoveryFile::read(dir.path()).expect_err("an invalid file must fail");
-        assert_eq!(error.kind, ErrorKind::Unavailable);
+        assert_eq!(error.code, ErrorCode::Unavailable);
         assert_eq!(
-            error.summary,
+            error.prose,
             format!(
                 "{}: invalid gateway discovery file {}: port must not be 0",
-                ErrorKind::Unavailable.phrase(),
+                phrase(ErrorCode::Unavailable),
                 path.display()
             )
         );
-        assert_eq!(error.message, error.summary);
+        assert_eq!(error.message, error.prose);
     }
 
     #[test]
@@ -394,19 +395,15 @@ mod tests {
     #[test]
     fn an_older_gateway_is_refused_with_the_minimum_named() {
         let error = check_version("0.2.9").expect_err("0.2.9 is too old");
-        assert_eq!(error.kind, ErrorKind::Unavailable);
-        assert!(
-            error
-                .summary
-                .contains("the gateway is too old: it is 0.2.9")
-        );
-        assert!(error.summary.ends_with("needs 0.3.0 or newer"));
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(error.prose.contains("the gateway is too old: it is 0.2.9"));
+        assert!(error.prose.ends_with("needs 0.3.0 or newer"));
     }
 
     #[test]
     fn a_version_that_is_not_three_numbers_is_refused() {
         let error = check_version("nightly").expect_err("not a version");
-        assert_eq!(error.kind, ErrorKind::Unavailable);
-        assert!(error.summary.contains("not major.minor.patch"));
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(error.prose.contains("not major.minor.patch"));
     }
 }

@@ -1,10 +1,9 @@
 //! Tests for the streaming accumulator and the SSE data-line scanner.
 
+use gateway_types::{CompletionResult, Delta, ErrorCode, ErrorFact};
 use serde_json::Value;
 
 use super::*;
-use crate::error::ErrorKind;
-use crate::reply::Outcome;
 use crate::transport::tests::content_chunk;
 
 #[path = "stream-tests-metrics.rs"]
@@ -12,7 +11,7 @@ mod metrics;
 #[path = "read-tests.rs"]
 mod read;
 
-fn no_delta(_: StreamDelta) {}
+fn no_delta(_: Delta) {}
 
 /// Feeds every `data:` payload into a fresh accumulator and returns it.
 fn accumulate(payloads: &[Value]) -> StreamAccumulator {
@@ -80,9 +79,6 @@ fn a_chunk_with_a_null_error_parses_as_an_ordinary_chunk() {
 
 #[test]
 fn streamed_accumulation_matches_the_buffered_fixture_byte_for_byte() {
-    // The buffered llama.cpp fixture from the normalize suite, split
-    // into a streamed form: the reassembled body must normalize to the
-    // same turn and metadata, with the answer text byte-identical.
     let usage =
         serde_json::json!({ "completion_tokens": 3, "prompt_tokens": 7, "total_tokens": 10 });
     let timings = serde_json::json!({
@@ -140,28 +136,27 @@ fn finish_normalizes_the_turn_and_returns_the_metadata() {
     let completion = accumulator
         .finish(request.clone(), None)
         .expect("a streamed text turn finishes");
-    match &completion.outcome {
-        Outcome::Text(text) => assert_eq!(text, "Hello!"),
-        other @ Outcome::ToolCalls(_) => panic!("expected text, got {other:?}"),
+    match completion.result() {
+        CompletionResult::Text(text) => assert_eq!(text, "Hello!"),
+        other @ CompletionResult::ToolCalls(_) => panic!("expected text, got {other:?}"),
     }
-    assert_eq!(completion.finish_reason.as_deref(), Some("stop"));
+    assert_eq!(completion.finish_reason(), Some("stop"));
     assert_eq!(
-        completion.model, "m",
+        completion.model(),
+        "m",
         "the label is the requested model, not the body's"
     );
+    let metrics = completion.metrics().expect("usage was reported");
     assert_eq!(
-        completion.usage.as_ref().map(|usage| usage.total_tokens),
+        metrics.usage.as_ref().map(|usage| usage.total_tokens),
         Some(10)
     );
-    assert!(completion.timing.is_none());
-    assert_eq!(completion.request, request);
+    assert!(metrics.client.is_none());
+    assert_eq!(completion.raw().expect("raw exchange").request(), &request);
 }
 
 #[test]
 fn finish_fails_a_tool_call_batch_truncated_by_length_or_content_filter() {
-    // A length or content_filter finish with tool calls means the batch may
-    // hold partial JSON arguments; the whole batch fails rather than
-    // executing a fragment.
     for reason in ["length", "content_filter"] {
         let accumulator = accumulate(&[
             serde_json::json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [{
@@ -176,28 +171,25 @@ fn finish_fails_a_tool_call_batch_truncated_by_length_or_content_filter() {
             .finish(Value::Null, None)
             .expect_err("a truncated tool-call batch must fail");
         assert_eq!(
-            error.kind,
-            ErrorKind::MalformedResponse,
+            error.code,
+            ErrorCode::MalformedResponse,
             "finish_reason {reason:?}"
         );
         assert!(
             error.to_string().contains("truncated"),
             "the error's message names the truncation: {error:?}"
         );
-        assert_eq!(error.message, error.summary);
+        assert_eq!(error.message, error.prose);
     }
 }
 
 #[test]
 fn finish_fails_a_tool_call_batch_sharing_an_id_as_a_retryable_malformed_reply() {
-    // The body walk builds each call alone, so the duplicate id is refused
-    // only when `finish` builds the completion, and that refusal must reach
-    // the caller as the retryable kind a bad reply earns.
     let error = accumulate(&[
         serde_json::json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [
-            { "index": 0, "id": "dup", "type": "function",
+            { "index": 0, "id": "provider_secret_call_99", "type": "function",
               "function": { "name": "a", "arguments": "{}" } },
-            { "index": 1, "id": "dup", "type": "function",
+            { "index": 1, "id": "provider_secret_call_99", "type": "function",
               "function": { "name": "b", "arguments": "{}" } }
         ] } }] }),
         serde_json::json!({
@@ -206,13 +198,13 @@ fn finish_fails_a_tool_call_batch_sharing_an_id_as_a_retryable_malformed_reply()
     ])
     .finish(Value::Null, None)
     .expect_err("two calls sharing an id must fail");
-    assert_eq!(error.kind, ErrorKind::MalformedResponse);
+    assert_eq!(error.code, ErrorCode::MalformedResponse);
+    assert!(!error.prose.contains("provider_secret_call_99"));
+    assert!(!error.message.contains("provider_secret_call_99"));
 }
 
 #[test]
 fn finish_returns_truncated_text_with_its_finish_reason() {
-    // The truncation rule fails tool-call batches only: partial TEXT is
-    // returned with finish_reason "length" so the caller can report it.
     let completion = accumulate(&[
         content_chunk("partial answ"),
         serde_json::json!({
@@ -221,18 +213,15 @@ fn finish_returns_truncated_text_with_its_finish_reason() {
     ])
     .finish(Value::Null, None)
     .expect("truncated text is still a product");
-    match &completion.outcome {
-        Outcome::Text(text) => assert_eq!(text, "partial answ"),
-        other @ Outcome::ToolCalls(_) => panic!("expected text, got {other:?}"),
+    match completion.result() {
+        CompletionResult::Text(text) => assert_eq!(text, "partial answ"),
+        other @ CompletionResult::ToolCalls(_) => panic!("expected text, got {other:?}"),
     }
-    assert_eq!(completion.finish_reason.as_deref(), Some("length"));
+    assert_eq!(completion.finish_reason(), Some("length"));
 }
 
 #[test]
 fn finish_hard_fails_on_an_empty_model_reply() {
-    // A stream that holds only reasoning and a stop finish has no
-    // product; the accumulated turn must fail exactly like the buffered
-    // equivalent, with the finish_reason surviving.
     let error = accumulate(&[
         serde_json::json!({ "choices": [{ "index": 0,
             "delta": { "reasoning_content": "ignored" } }] }),
@@ -240,10 +229,10 @@ fn finish_hard_fails_on_an_empty_model_reply() {
     ])
     .finish(Value::Null, None)
     .expect_err("empty product must fail");
-    assert_eq!(error.kind, ErrorKind::EmptyReply);
+    assert_eq!(error.code, ErrorCode::EmptyReply);
     assert_eq!(
-        error.finish_reason.as_deref(),
-        Some("stop"),
+        error.facts.get(&ErrorFact::FinishReason),
+        Some(&Value::from("stop")),
         "the finish_reason must survive the conversion into the error"
     );
     assert_eq!(
@@ -252,14 +241,11 @@ fn finish_hard_fails_on_an_empty_model_reply() {
 reasoning content was present but ignored",
         "the ignored-reasoning note extends the message"
     );
-    assert_eq!(error.message, error.summary);
+    assert_eq!(error.message, error.prose);
 }
 
 #[test]
 fn tool_call_fragments_buffer_across_chunks_by_index() {
-    // OpenAI streams a call's name once and its arguments in pieces;
-    // interleaved fragments for two calls must land on their own
-    // buffers, keyed by `index`, and reassemble whole.
     let accumulator = accumulate(&[
         serde_json::json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [
             { "index": 0, "id": "call_a", "type": "function",
@@ -293,7 +279,7 @@ fn tool_call_fragments_buffer_across_chunks_by_index() {
 fn reasoning_and_text_deltas_reach_the_callback_separated_in_order() {
     let seen = std::sync::Mutex::new(Vec::new());
     let mut accumulator = StreamAccumulator::new();
-    let record = |delta: StreamDelta| seen.lock().expect("delta log").push(delta);
+    let record = |delta: Delta| seen.lock().expect("delta log").push(delta);
     for payload in [
         serde_json::json!({ "choices": [{ "index": 0,
             "delta": { "reasoning_content": "think" } }] }),
@@ -307,9 +293,9 @@ fn reasoning_and_text_deltas_reach_the_callback_separated_in_order() {
     assert_eq!(
         *seen.lock().expect("delta log"),
         vec![
-            StreamDelta::Reasoning("think".to_owned()),
-            StreamDelta::Text("ans".to_owned()),
-            StreamDelta::Text("wer".to_owned()),
+            Delta::Reasoning("think".to_owned()),
+            Delta::Text("ans".to_owned()),
+            Delta::Text("wer".to_owned()),
         ]
     );
     let body = accumulator.into_body();
@@ -328,9 +314,6 @@ fn reasoning_and_text_deltas_reach_the_callback_separated_in_order() {
 
 #[test]
 fn empty_choices_usage_chunk_is_metadata_not_a_turn() {
-    // The `stream_options.include_usage` summary chunk has an empty
-    // `choices` array; it must be consumed as metadata, never indexed
-    // for a choice and never counted as a content delta.
     let mut accumulator = StreamAccumulator::new();
     let applied = accumulator
         .apply(
@@ -358,8 +341,8 @@ fn error_envelope_fails_the_stream_with_the_escaped_message_in_its_message_only(
             &no_delta,
         )
         .expect_err("an error envelope must fail the stream");
-    assert_eq!(error.kind, ErrorKind::Transport);
-    assert_eq!(error.summary, "the connection to the model backend failed");
+    assert_eq!(error.code, ErrorCode::Transport);
+    assert_eq!(error.prose, "the connection to the model backend failed");
     assert_eq!(
         error.message,
         "the connection to the model backend failed: upstream\\ndied"
@@ -380,10 +363,13 @@ fn error_envelope_naming_a_context_limit_is_a_context_overflow() {
             &no_delta,
         )
         .expect_err("an error envelope must fail the stream");
-    assert_eq!(error.kind, ErrorKind::ContextOverflow);
+    assert_eq!(error.code, ErrorCode::ContextOverflow);
     assert_eq!(
-        (error.prompt_tokens, error.context_window),
-        (Some(5000), Some(4096))
+        (
+            error.facts.get(&ErrorFact::Count),
+            error.facts.get(&ErrorFact::Limit),
+        ),
+        (Some(&Value::from(5000_u32)), Some(&Value::from(4096_u32)),)
     );
 }
 
@@ -410,13 +396,13 @@ fn malformed_chunks_are_rejected_not_skipped() {
         let mut accumulator = StreamAccumulator::new();
         let error = accumulator.apply(payload, &no_delta).expect_err(label);
         assert_eq!(
-            error.kind,
-            ErrorKind::MalformedResponse,
+            error.code,
+            ErrorCode::MalformedResponse,
             "{label}: {error:?}"
         );
         assert!(
             error
-                .summary
+                .prose
                 .starts_with("the model backend sent a reply that could not be understood: "),
             "{label}: the prose extends the fixed phrase: {error:?}"
         );
@@ -436,7 +422,7 @@ fn a_malformed_chunk_keeps_the_decode_error_in_its_message_only() {
         error.message.contains(&decode),
         "the message holds the JSON decode error: {error:?}"
     );
-    assert!(!error.summary.contains(&decode), "{error:?}");
+    assert!(!error.prose.contains(&decode), "{error:?}");
 }
 
 #[test]
@@ -465,22 +451,4 @@ fn no_content_at_all_reassembles_null_content() {
         Some(&Value::Null),
         "a stream with no content fragments yields a null content"
     );
-}
-
-#[test]
-fn escape_controls_neutralizes_control_bytes_and_bounds_length() {
-    // Newlines and other control characters are escaped, not passed
-    // through, so a body cannot forge log lines.
-    let escaped = escape_controls("line1\nline2\r\u{7}end", 2000);
-    assert!(!escaped.contains('\n'), "raw newline must be escaped");
-    assert!(
-        !escaped.contains('\r'),
-        "raw carriage return must be escaped"
-    );
-    assert!(
-        escaped.contains("\\n"),
-        "escaped newline expected, got {escaped}"
-    );
-    assert_eq!(escape_controls("", 2000), "(empty body)");
-    assert_eq!(escape_controls("abcdef", 3), "abc");
 }

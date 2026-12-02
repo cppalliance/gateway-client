@@ -1,8 +1,9 @@
 //! The bearer on the wire, and the credential and endpoint guards.
 
+use gateway_types::{ErrorCode, ErrorFact, Message, Role};
+use serde_json::Value;
+
 use super::*;
-use crate::error::ErrorKind;
-use crate::request::{Message, Role};
 
 /// Spawns a gateway that records the `Authorization` header of each
 /// completion request (as `Some(value)` or `None`) and answers a minimal
@@ -45,7 +46,7 @@ async fn keyless_client_sends_no_authorization_header() {
     // Authorization header at all - a presented-but-wrong bearer is still
     // 401 - so a keyless client must omit the header, not send an empty one.
     let (base, captured) = spawn_auth_capturing_gateway().await;
-    let client = GatewayChat::keyless(GatewayEndpoint::new(&base).expect("valid endpoint"));
+    let client = GatewayClient::keyless(GatewayEndpoint::new(&base).expect("valid endpoint"));
     client
         .complete(
             &[Message::text(Role::User, "hi")],
@@ -91,7 +92,7 @@ async fn keyed_client_still_sends_the_bearer_header() {
 fn keyless_client_debug_is_indistinguishable_from_a_keyed_one() {
     // No presence signal leaks through Debug either way.
     let keyless =
-        GatewayChat::keyless(GatewayEndpoint::new("http://127.0.0.1:8081/v1").expect("valid"));
+        GatewayClient::keyless(GatewayEndpoint::new("http://127.0.0.1:8081/v1").expect("valid"));
     let rendered = format!("{keyless:?}");
     assert!(rendered.contains("<redacted>"), "got: {rendered}");
     assert!(!rendered.contains("None"), "got: {rendered}");
@@ -99,7 +100,7 @@ fn keyless_client_debug_is_indistinguishable_from_a_keyed_one() {
 
 #[test]
 fn debug_redacts_the_bearer_key_and_never_leaks_it() {
-    let client = GatewayChat::new(
+    let client = GatewayClient::new(
         GatewayEndpoint::new("http://127.0.0.1:8081/v1").expect("valid test endpoint"),
         SecretString::new("super-secret-token").expect("non-empty test key"),
     );
@@ -130,11 +131,14 @@ fn secret_string_never_prints_its_contents() {
 fn secret_string_construction_rejects_an_empty_credential() {
     // F12: an empty bearer credential is unrepresentable.
     let error = SecretString::new("").expect_err("blank key is rejected");
-    assert_eq!(error.kind, ErrorKind::InvalidConfig);
-    assert_eq!(error.reason, Some("empty_secret"));
+    assert_eq!(error.code, ErrorCode::InvalidValue);
+    assert_eq!(
+        error.facts.get(&ErrorFact::Reason),
+        Some(&Value::from("empty_secret"))
+    );
     assert_eq!(error.message, "secret must not be empty");
     assert_eq!(
-        error.summary,
+        error.prose,
         "The secret is empty. Supply a non-empty secret."
     );
     assert!(SecretString::new("tok").is_ok());

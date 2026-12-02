@@ -11,6 +11,7 @@ publish = false
 # Names `bytes::Bytes`, the buffer `reqwest` yields per body chunk, as the
 # reassembly's chunk type so no chunk is copied on its way in.
 bytes.workspace = true
+gateway-types.workspace = true
 reqwest.workspace = true
 # Derives the private wire shapes of the `usage` metadata section and of the
 # `GET /v1/models` list, and the client's `Message`.

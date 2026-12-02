@@ -4,15 +4,14 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
+use gateway_types::{CompletionResult, ErrorCode, Message, Role};
+
 use super::*;
-use crate::error::ErrorKind;
-use crate::reply::Outcome;
-use crate::request::{Message, Role};
 
 #[tokio::test]
 async fn complete_on_a_disabled_client_is_an_unavailable_error() {
     // F14: a disabled client never touches the network.
-    let client = GatewayChat::disabled();
+    let client = GatewayClient::disabled();
     let err = client
         .complete(
             &[Message::text(Role::User, "hi")],
@@ -22,7 +21,7 @@ async fn complete_on_a_disabled_client_is_an_unavailable_error() {
         )
         .await
         .expect_err("a disabled client cannot complete");
-    assert_eq!(err.kind, ErrorKind::Unavailable);
+    assert_eq!(err.code, ErrorCode::Unavailable);
     assert_eq!(
         err.to_string(),
         "model access is turned off or not configured"
@@ -55,8 +54,8 @@ async fn backend_error_prose_is_body_free_and_the_message_holds_the_escaped_body
 
     // F5: the prose the model reads names only the code and the status,
     // never the raw body.
-    assert_eq!(err.kind, ErrorKind::ServerError);
-    let shown = &err.summary;
+    assert_eq!(err.code, ErrorCode::ServerError);
+    let shown = &err.prose;
     assert_eq!(
         shown,
         "the model backend reported a fault of its own (status 502)"
@@ -102,7 +101,7 @@ async fn complete_refuses_a_success_stream_over_the_size_cap() {
         )
         .await
         .expect_err("an oversize stream must be refused");
-    assert_eq!(err.kind, ErrorKind::MalformedResponse);
+    assert_eq!(err.code, ErrorCode::MalformedResponse);
     assert_eq!(
         err.to_string(),
         "the model backend sent a reply that could not be understood: \
@@ -132,8 +131,8 @@ async fn complete_refuses_a_backend_error_body_over_the_size_cap() {
         )
         .await
         .expect_err("an oversize error body must be refused");
-    assert_eq!(err.kind, ErrorKind::MalformedResponse);
-    assert_eq!(err.message, err.summary, "the refused body is never kept");
+    assert_eq!(err.code, ErrorCode::MalformedResponse);
+    assert_eq!(err.message, err.prose, "the refused body is never kept");
 }
 
 #[tokio::test]
@@ -161,8 +160,8 @@ async fn a_request_past_the_timeout_is_a_timeout_failure() {
         .await
         .expect_err("a stalled gateway must time out");
     assert_eq!(
-        err.kind,
-        ErrorKind::Timeout,
+        err.code,
+        ErrorCode::Timeout,
         "the timeout must be recognizable: {err:?}"
     );
 }
@@ -235,7 +234,7 @@ fn stream_close() -> String {
 }
 
 /// A keyed client for `base` whose timeout is `budget`.
-fn budgeted_client(base: &str, budget: Duration) -> GatewayChat {
+fn budgeted_client(base: &str, budget: Duration) -> GatewayClient {
     keyed_client(base).with_request_limits(budget, NonZeroU64::new(1024 * 1024).expect("non-zero"))
 }
 
@@ -256,9 +255,9 @@ async fn a_steady_stream_longer_than_the_timeout_completes() {
         )
         .await
         .expect("a stream that keeps arriving is not timed out");
-    match &completion.outcome {
-        Outcome::Text(text) => assert_eq!(text, "tick".repeat(5).as_str()),
-        other @ Outcome::ToolCalls(_) => panic!("expected text, got {other:?}"),
+    match completion.result() {
+        CompletionResult::Text(text) => assert_eq!(text, "tick".repeat(5).as_str()),
+        other @ CompletionResult::ToolCalls(_) => panic!("expected text, got {other:?}"),
     }
 }
 
@@ -284,9 +283,9 @@ async fn a_single_event_trickled_past_the_timeout_completes() {
         )
         .await
         .expect("every received piece restarts the timeout");
-    match &completion.outcome {
-        Outcome::Text(text) => assert_eq!(text, "trickled"),
-        other @ Outcome::ToolCalls(_) => panic!("expected text, got {other:?}"),
+    match completion.result() {
+        CompletionResult::Text(text) => assert_eq!(text, "trickled"),
+        other @ CompletionResult::ToolCalls(_) => panic!("expected text, got {other:?}"),
     }
 }
 
@@ -307,8 +306,8 @@ async fn a_stream_that_stalls_after_the_headers_is_a_timeout_failure() {
         .await
         .expect_err("a stream that stops arriving must time out");
     assert_eq!(
-        err.kind,
-        ErrorKind::Timeout,
+        err.code,
+        ErrorCode::Timeout,
         "the timeout must be recognizable: {err:?}"
     );
 }
@@ -330,9 +329,6 @@ async fn a_body_read_timeout_is_a_timeout_failure() {
             let header = "HTTP/1.1 500 Internal Server Error\r\n\
                  Content-Length: 1000000\r\n\r\nabc";
             let _ = sock.write_all(header.as_bytes()).await;
-            // The stall never ends on its own: the client's read timeout
-            // is what ends the test, and the runtime's teardown drops
-            // the socket.
             std::future::pending::<()>().await;
         }
     });
@@ -349,15 +345,15 @@ async fn a_body_read_timeout_is_a_timeout_failure() {
     assert!(read.is_timeout(), "reqwest reports the read as a timeout");
 
     let read_text = read.to_string();
-    let err = Error::from_reqwest(read);
+    let err = from_reqwest(read);
     assert_eq!(
-        err.kind,
-        ErrorKind::Timeout,
+        err.code,
+        ErrorCode::Timeout,
         "a timed-out body read is a Timeout: {err:?}"
     );
-    assert_eq!(err.summary, "the model backend did not answer in time");
+    assert_eq!(err.prose, "the model backend did not answer in time");
     assert!(
-        err.message.contains(&read_text) && !err.summary.contains(&read_text),
+        err.message.contains(&read_text) && !err.prose.contains(&read_text),
         "the reqwest error is kept in the message only: {err:?}"
     );
 }
@@ -377,10 +373,10 @@ async fn a_refused_connection_is_a_transport_failure() {
         )
         .await
         .expect_err("nothing listens on the port");
-    assert_eq!(err.kind, ErrorKind::Transport);
-    assert_eq!(err.summary, "the connection to the model backend failed");
+    assert_eq!(err.code, ErrorCode::Transport);
+    assert_eq!(err.prose, "the connection to the model backend failed");
     assert!(
-        err.message.starts_with(&format!("{}: ", err.summary)),
+        err.message.starts_with(&format!("{}: ", err.prose)),
         "the connection error joins the message: {err:?}"
     );
 }

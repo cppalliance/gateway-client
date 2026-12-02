@@ -1,14 +1,13 @@
-//! Parse OpenAI-shaped chat-completions JSON into a turn outcome.
+//! Parse OpenAI-shaped chat-completions JSON into a turn outcome and call
+//! metadata.
 //!
 //! The wire canonicalization and the empty-response invariant live here so the
 //! rest of the crate can stay protocol-agnostic. A normalized turn must yield
-//! either non-empty tool calls or non-empty text; anything else is
-//! an `EmptyReply`-kind failure, holding the choice's `finish_reason` so the
-//! caller can classify the empty turn. A caller may still accept such a
-//! turn as its clean exit - empty text with `finish_reason == "stop"` after
-//! at least one successful tool dispatch - but normalization always raises
-//! and lets the caller decide. Reasoning fields are a side channel only and
-//! are never promoted into the answer.
+//! either non-empty tool calls or non-empty text; anything else is an
+//! `EmptyReply` failure, holding the choice's `finish_reason` under
+//! [`ErrorFact::FinishReason`] so the caller can classify the empty turn.
+//! Reasoning fields are a side channel only and are never promoted into the
+//! answer.
 //!
 //! Each parsed call is built with [`ToolCall::from_parts`], so the neutral
 //! checks (blank id, blank name, non-object arguments) run on every decoded
@@ -17,37 +16,112 @@
 //! `MalformedResponse`.
 //!
 //! Beside the strict turn parse, [`response_metadata`] leniently parses the
-//! body's call metadata - the serving `model` and the `usage` token
-//! accounting. Metadata never fails a reply: a malformed section degrades to
-//! `None` with a returned diagnostic naming it. The timing extensions of
-//! llama.cpp and vLLM stay in the reassembled response, for a caller that
-//! wants them.
+//! body's call metadata - the serving `model`, `usage`, llama.cpp `timings`,
+//! and vLLM `metrics`. Metadata never fails a reply: a malformed section
+//! degrades to `None` with a bounded, control-escaped diagnostic naming it.
 
 use std::collections::HashSet;
 
+use gateway_types::{
+    CompletionResult, Error, ErrorCode, ErrorFact, LlamaTimings, ToolCall, Usage, VllmMetrics,
+    phrase,
+};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::error::Error;
-use crate::reply::{Outcome, ToolCall, Usage};
+/// Maximum Unicode scalar count kept for one metadata diagnostic line.
+const MAX_DIAGNOSTIC_CHARS: usize = 2000;
 
 /// A parsed assistant turn: outcome plus payload-free metadata.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct NormalizedTurn {
     /// The text or tool-call product the caller consumes.
-    pub(super) outcome: Outcome,
+    pub(super) outcome: CompletionResult,
     /// The choice's `finish_reason`, when the backend supplied one.
     pub(super) finish_reason: Option<String>,
     /// Reasoning text from the wire, never used as the answer.
     pub(super) reasoning_content: Option<String>,
 }
 
+/// Converts a validating constructor's `InvalidParts` refusal of decoded wire
+/// parts into the `MalformedResponse` a bad reply earns, keeping its specific.
+pub(super) fn decoded_parts(error: Error) -> Error {
+    let code = ErrorCode::InvalidParts;
+    if error.code != code {
+        return error;
+    }
+    let prose = error.prose.as_str();
+    let specific = prose
+        .strip_prefix(phrase(code))
+        .and_then(|rest| rest.strip_prefix(": "))
+        .unwrap_or(prose);
+    Error::malformed(specific)
+}
+
+/// Bounds and control-escapes one metadata diagnostic line without
+/// allocating proportional to an oversized backend payload.
+pub(super) fn bound_diagnostic(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(MAX_DIAGNOSTIC_CHARS));
+    let mut count = 0_usize;
+    for ch in text.chars() {
+        if ch.is_control() {
+            let escaped_len = ch.escape_default().count();
+            if count + escaped_len > MAX_DIAGNOSTIC_CHARS {
+                break;
+            }
+            for esc in ch.escape_default() {
+                out.push(esc);
+            }
+            count += escaped_len;
+        } else {
+            if count + 1 > MAX_DIAGNOSTIC_CHARS {
+                break;
+            }
+            out.push(ch);
+            count += 1;
+        }
+    }
+    out
+}
+
+/// Parses one top-level JSON-object metadata section leniently.
+///
+/// Absent or JSON-null is `None` silently - a frontier body has no `timings`
+/// and that is not a defect. A present section that is not a JSON object or
+/// fails to deserialize degrades to `None` with a bounded, control-escaped
+/// diagnostic naming the section and the parse failure.
+pub(super) fn parse_section<T: DeserializeOwned>(
+    body: &Value,
+    key: &str,
+    diagnostics: &mut Vec<String>,
+) -> Option<T> {
+    let value = match body.get(key) {
+        None | Some(Value::Null) => return None,
+        Some(value) => value,
+    };
+    let parsed = if value.is_object() {
+        T::deserialize(value)
+    } else {
+        Err(serde::de::Error::custom("expected a JSON object"))
+    };
+    match parsed {
+        Ok(section) => Some(section),
+        Err(error) => {
+            diagnostics.push(bound_diagnostic(&format!(
+                "malformed `{key}` in completion response ignored: {error}"
+            )));
+            None
+        }
+    }
+}
+
 /// Turns a chat-completions response body into a [`NormalizedTurn`].
 ///
 /// # Errors
-/// Returns a `MalformedResponse`-kind failure when the body has no usable
-/// choice shape, and an `EmptyReply`-kind one when the choice has neither
-/// non-empty tool calls nor non-empty text.
+/// Returns a `MalformedResponse` failure when the body has no usable choice
+/// shape, and an `EmptyReply` failure when the choice has neither non-empty
+/// tool calls nor non-empty text.
 pub(super) fn normalize(body: &Value) -> Result<NormalizedTurn, Error> {
     let choices = match body.get("choices") {
         None => return Err(Error::malformed("no choices in response")),
@@ -93,7 +167,7 @@ pub(super) fn normalize(body: &Value) -> Result<NormalizedTurn, Error> {
     if let Some(raw_calls) = tool_calls.filter(|calls| !calls.is_empty()) {
         let calls = parse_openai_tool_calls(raw_calls)?;
         return Ok(NormalizedTurn {
-            outcome: Outcome::ToolCalls(calls),
+            outcome: CompletionResult::ToolCalls(calls),
             finish_reason,
             reasoning_content,
         });
@@ -112,7 +186,7 @@ pub(super) fn normalize(body: &Value) -> Result<NormalizedTurn, Error> {
     // preserve the original nonblank payload verbatim.
     if let Some(text) = content.filter(|text| !text.trim().is_empty()) {
         return Ok(NormalizedTurn {
-            outcome: Outcome::Text(text.to_owned()),
+            outcome: CompletionResult::Text(text.to_owned()),
             finish_reason,
             reasoning_content,
         });
@@ -120,7 +194,9 @@ pub(super) fn normalize(body: &Value) -> Result<NormalizedTurn, Error> {
 
     let mut error = Error::empty_reply(reasoning_content.is_some());
     if let Some(reason) = finish_reason {
-        error.finish_reason = Some(reason.into_boxed_str());
+        error
+            .facts
+            .insert(ErrorFact::FinishReason, Value::from(reason));
     }
     Err(error)
 }
@@ -182,15 +258,12 @@ fn parse_openai_tool_calls(raw_calls: &[Value]) -> Result<Vec<ToolCall>, Error> 
                 ));
             }
         };
-        calls.push(ToolCall::from_parts(id, name, arguments)?);
+        calls.push(ToolCall::from_parts(id, name, arguments).map_err(decoded_parts)?);
     }
     let mut seen = HashSet::with_capacity(calls.len());
     for call in &calls {
         if !seen.insert(call.id.as_str()) {
-            return Err(Error::malformed(format!(
-                "duplicate tool call id {:?} within one turn",
-                call.id
-            )));
+            return Err(Error::malformed("duplicate tool call id within one turn"));
         }
     }
     Ok(calls)
@@ -202,8 +275,8 @@ fn parse_openai_tool_calls(raw_calls: &[Value]) -> Result<Vec<ToolCall>, Error> 
 /// malformed shape; whitespace-only strings are treated as absent.
 ///
 /// # Errors
-/// Returns a `MalformedResponse`-kind failure when a present reasoning field is not a
-/// string or null.
+/// Returns a `MalformedResponse` failure when a present reasoning field is not
+/// a string or null.
 fn extract_reasoning(message: &Value) -> Result<Option<String>, Error> {
     for key in ["reasoning_content", "reasoning", "thinking"] {
         match message.get(key) {
@@ -223,8 +296,8 @@ fn extract_reasoning(message: &Value) -> Result<Option<String>, Error> {
     Ok(None)
 }
 
-/// Call metadata parsed from a chat-completions body: the serving model and
-/// the token usage the backend reported.
+/// Call metadata parsed from a chat-completions body: the serving model,
+/// token usage, llama.cpp timings, and vLLM metrics.
 ///
 /// Parsing is infallible by design. The turn outcome has its own strict
 /// parser ([`normalize`]); metadata must never fail a reply whose turn
@@ -235,17 +308,22 @@ pub(super) struct ResponseMetadata {
     pub(super) model: String,
     /// What the backend reported under `usage`.
     pub(super) usage: Option<Usage>,
+    /// What the backend reported under `timings` (llama.cpp).
+    pub(super) llama: Option<LlamaTimings>,
+    /// What the backend reported under `metrics` (vLLM).
+    pub(super) vllm: Option<VllmMetrics>,
     /// One line per section that was present but malformed and so
     /// degraded to `None`, and one for a body naming no string `model`. The
     /// crate reaches no logger, so the caller decides what to do with them.
     pub(super) diagnostics: Vec<String>,
 }
 
-/// Parses the serving model and the usage from a response body.
+/// Parses the serving model, usage, llama.cpp timings, and vLLM metrics from a
+/// response body.
 ///
 /// An absent or JSON-null section is `None` with no complaint; a present
 /// section that does not parse degrades to `None` with a diagnostic naming
-/// the section, so a backend with a broken usage section still completes the
+/// the section, so a backend with a broken metadata section still completes the
 /// call. Every backend that speaks this protocol names the model in its
 /// response, so a missing or non-string `model` records an empty string and a
 /// diagnostic without failing the call.
@@ -260,35 +338,28 @@ pub(super) fn response_metadata(body: &Value) -> ResponseMetadata {
         );
         String::new()
     };
-    let usage = match body.get("usage") {
-        None | Some(Value::Null) => None,
-        Some(value) => match WireUsage::deserialize(value) {
-            Ok(wire) => Some(
-                Usage::new(
-                    wire.prompt_tokens,
-                    wire.completion_tokens,
-                    wire.total_tokens,
-                )
-                .with_cached_tokens(
-                    wire.prompt_tokens_details
-                        .and_then(|details| details.cached_tokens),
-                )
-                .with_reasoning_tokens(
-                    wire.completion_tokens_details
-                        .and_then(|details| details.reasoning_tokens),
-                ),
-            ),
-            Err(error) => {
-                diagnostics.push(format!(
-                    "malformed `usage` in completion response ignored: {error}"
-                ));
-                None
-            }
-        },
-    };
+    let usage = parse_section::<WireUsage>(body, "usage", &mut diagnostics).map(|wire| {
+        Usage::new(
+            wire.prompt_tokens,
+            wire.completion_tokens,
+            wire.total_tokens,
+        )
+        .with_cached_tokens(
+            wire.prompt_tokens_details
+                .and_then(|details| details.cached_tokens),
+        )
+        .with_reasoning_tokens(
+            wire.completion_tokens_details
+                .and_then(|details| details.reasoning_tokens),
+        )
+    });
+    let llama = parse_section::<LlamaTimings>(body, "timings", &mut diagnostics);
+    let vllm = parse_section::<VllmMetrics>(body, "metrics", &mut diagnostics);
     ResponseMetadata {
         model,
         usage,
+        llama,
+        vllm,
         diagnostics,
     }
 }
@@ -330,7 +401,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::error::ErrorKind;
 
     const EMPTY_REPLY_PHRASE: &str = "the model replied with no text and no tool calls";
     const EMPTY_REPLY_IGNORED_REASONING: &str = "the model replied with no text and no tool calls: \
@@ -464,7 +534,10 @@ mod tests {
 
     /// The backend's finish reason an empty reply names, when it names one.
     fn finish_reason(error: &Error) -> Option<&str> {
-        error.finish_reason.as_deref()
+        error
+            .facts
+            .get(&ErrorFact::FinishReason)
+            .and_then(Value::as_str)
     }
 
     /// Wraps one assistant message in the gateway's one-choice envelope.
@@ -500,8 +573,8 @@ mod tests {
         assert_eq!(turn.finish_reason.as_deref(), Some("stop"));
         assert_eq!(turn.reasoning_content.as_deref(), Some("scratch work"));
         match turn.outcome {
-            Outcome::Text(text) => assert_eq!(text, "answer"),
-            other @ Outcome::ToolCalls(_) => panic!("expected text, got {other:?}"),
+            CompletionResult::Text(text) => assert_eq!(text, "answer"),
+            other @ CompletionResult::ToolCalls(_) => panic!("expected text, got {other:?}"),
         }
     }
 
@@ -529,7 +602,7 @@ mod tests {
         let turn = normalize(&body).unwrap();
         assert_eq!(turn.finish_reason.as_deref(), Some("tool_calls"));
         match turn.outcome {
-            Outcome::ToolCalls(calls) => {
+            CompletionResult::ToolCalls(calls) => {
                 assert_eq!(calls.len(), 1);
                 assert_eq!(calls[0].id, "call_1");
                 assert_eq!(calls[0].name, "web_search");
@@ -538,7 +611,7 @@ mod tests {
                     json!({ "query": "rust", "count": 3 }).to_string()
                 );
             }
-            other @ Outcome::Text(_) => panic!("expected tool calls, got {other:?}"),
+            other @ CompletionResult::Text(_) => panic!("expected tool calls, got {other:?}"),
         }
     }
 
@@ -552,13 +625,13 @@ mod tests {
 
         let turn = normalize(&body).unwrap();
         match turn.outcome {
-            Outcome::ToolCalls(calls) => {
+            CompletionResult::ToolCalls(calls) => {
                 assert_eq!(
                     serde_json::to_string(&calls[0].arguments).unwrap(),
                     json!({ "url": "https://example.com" }).to_string()
                 );
             }
-            other @ Outcome::Text(_) => panic!("expected tool calls, got {other:?}"),
+            other @ CompletionResult::Text(_) => panic!("expected tool calls, got {other:?}"),
         }
     }
 
@@ -568,8 +641,8 @@ mod tests {
             let call: Value = serde_json::from_str(raw_call).expect(label);
             let error = normalize(&one_tool_call(call)).expect_err(label);
             assert_eq!(
-                error.kind,
-                ErrorKind::MalformedResponse,
+                error.code,
+                ErrorCode::MalformedResponse,
                 "{label}: {error:?}"
             );
         }
@@ -581,17 +654,19 @@ mod tests {
             "role": "assistant",
             "content": null,
             "tool_calls": [
-                { "id": "dup", "type": "function", "function": { "name": "a", "arguments": "{}" } },
-                { "id": "dup", "type": "function", "function": { "name": "b", "arguments": "{}" } }
+                { "id": "dup_id_99", "type": "function", "function": { "name": "a", "arguments": "{}" } },
+                { "id": "dup_id_99", "type": "function", "function": { "name": "b", "arguments": "{}" } }
             ]
         }));
         let error = normalize(&body).expect_err("a duplicate id");
-        assert_eq!(error.kind, ErrorKind::MalformedResponse);
+        assert_eq!(error.code, ErrorCode::MalformedResponse);
         assert!(
             error
-                .summary
-                .ends_with("duplicate tool call id \"dup\" within one turn")
+                .prose
+                .ends_with("duplicate tool call id within one turn"),
+            "{error:?}"
         );
+        assert!(!error.prose.contains("dup_id_99"));
     }
 
     #[test]
@@ -600,16 +675,16 @@ mod tests {
             let body: Value = serde_json::from_str(raw_body).expect(label);
             let error = normalize(&body).expect_err(label);
             assert_eq!(
-                error.kind,
-                ErrorKind::MalformedResponse,
+                error.code,
+                ErrorCode::MalformedResponse,
                 "{label}: {error:?}"
             );
         }
     }
 
     #[test]
-    fn empty_replies_fail_with_expected_summary_and_finish_reason() {
-        for &(label, raw_message, expected_finish, expected_summary) in EMPTY_REPLY_CASES {
+    fn empty_replies_fail_with_expected_prose_and_finish_reason() {
+        for &(label, raw_message, expected_finish, expected_prose) in EMPTY_REPLY_CASES {
             let message: Value = serde_json::from_str(raw_message).expect(label);
             let body = match expected_finish {
                 Some(reason) => json!({
@@ -618,8 +693,8 @@ mod tests {
                 None => one_choice(message),
             };
             let error = normalize(&body).expect_err(label);
-            assert_eq!(error.kind, ErrorKind::EmptyReply, "{label}: {error:?}");
-            assert_eq!(error.to_string(), expected_summary, "{label}");
+            assert_eq!(error.code, ErrorCode::EmptyReply, "{label}: {error:?}");
+            assert_eq!(error.to_string(), expected_prose, "{label}");
             assert_eq!(finish_reason(&error), expected_finish, "{label}");
         }
     }
@@ -635,8 +710,8 @@ mod tests {
         let turn = normalize(&body).unwrap();
         assert_eq!(turn.reasoning_content.as_deref(), Some("via synonym"));
         match turn.outcome {
-            Outcome::Text(text) => assert_eq!(text, "answer"),
-            other @ Outcome::ToolCalls(_) => panic!("expected text, got {other:?}"),
+            CompletionResult::Text(text) => assert_eq!(text, "answer"),
+            other @ CompletionResult::ToolCalls(_) => panic!("expected text, got {other:?}"),
         }
     }
 
@@ -664,8 +739,8 @@ mod tests {
             });
             let turn = normalize(&body).unwrap_or_else(|error| panic!("{label}: {error:?}"));
             match turn.outcome {
-                Outcome::Text(text) => assert_eq!(text, content, "{label}"),
-                other @ Outcome::ToolCalls(_) => {
+                CompletionResult::Text(text) => assert_eq!(text, content, "{label}"),
+                other @ CompletionResult::ToolCalls(_) => {
                     panic!("{label}: OpenAI normalizer must not parse content fences: {other:?}")
                 }
             }
@@ -725,30 +800,86 @@ mod tests {
     }
 
     #[test]
-    fn absent_metadata_sections_are_none_without_warning() {
-        let bare = json!({ "model": "m", "choices": reply_choice() });
-        let with_nulls = json!({
+    fn llama_and_vllm_bodies_parse_valid_sections_and_ignore_absent_or_null() {
+        let llama_full = response_metadata(&json!({
+            "model": "qwen3-30b",
+            "choices": reply_choice(),
+            "timings": {
+                "prompt_n": 7, "prompt_ms": 12.5, "prompt_per_token_ms": 1.75, "prompt_per_second": 560.0,
+                "predicted_n": 3, "predicted_ms": 30.5, "predicted_per_token_ms": 10.25, "predicted_per_second": 98.5,
+                "draft_n": 4, "draft_n_accepted": 2
+            }
+        }));
+        assert!(llama_full.diagnostics.is_empty());
+        assert_eq!(
+            llama_full.llama,
+            Some(
+                LlamaTimings::new(7, 12.5, 560.0, 3, 30.5, 98.5)
+                    .with_draft_n(4)
+                    .with_draft_n_accepted(2)
+            )
+        );
+        assert_eq!(llama_full.vllm, None);
+
+        let llama_no_draft = response_metadata(&json!({
+            "model": "qwen3-30b",
+            "choices": reply_choice(),
+            "timings": {
+                "prompt_n": 7, "prompt_ms": 12.5, "prompt_per_second": 560.0,
+                "predicted_n": 3, "predicted_ms": 30.5, "predicted_per_second": 98.5
+            }
+        }));
+        assert!(llama_no_draft.diagnostics.is_empty());
+        let timings = llama_no_draft.llama.unwrap();
+        assert_eq!((timings.draft_n, timings.draft_n_accepted), (0, 0));
+
+        let vllm_full = response_metadata(&json!({
+            "model": "meta-llama/Llama-3.1-8B-Instruct",
+            "choices": reply_choice(),
+            "metrics": {
+                "time_to_first_token_ms": 8.5, "generation_time_ms": 22.5,
+                "queue_time_ms": 1.5, "mean_itl_ms": 7.5, "tokens_per_second": 133.5
+            }
+        }));
+        assert!(vllm_full.diagnostics.is_empty());
+        assert_eq!(
+            vllm_full.vllm,
+            Some(
+                VllmMetrics::new()
+                    .with_time_to_first_token_ms(Some(8.5))
+                    .with_generation_time_ms(Some(22.5))
+                    .with_queue_time_ms(Some(1.5))
+                    .with_mean_itl_ms(Some(7.5))
+                    .with_tokens_per_second(Some(133.5))
+            )
+        );
+
+        let vllm_partial = response_metadata(&json!({
             "model": "m",
             "choices": reply_choice(),
-            "usage": null,
-            "timings": null,
-            "metrics": null
-        });
+            "metrics": { "time_to_first_token_ms": 8.5 }
+        }));
+        assert!(vllm_partial.diagnostics.is_empty());
+        assert_eq!(
+            vllm_partial.vllm,
+            Some(VllmMetrics::new().with_time_to_first_token_ms(Some(8.5)))
+        );
 
-        for body in [bare, with_nulls] {
+        for body in [
+            json!({ "model": "m", "choices": reply_choice() }),
+            json!({ "model": "m", "choices": reply_choice(), "usage": null, "timings": null, "metrics": null }),
+        ] {
             let (metadata, warnings) = with_warn_count(&body);
             assert_eq!(warnings, 0, "absence is normal, never a warning: {body}");
             assert_eq!(metadata.model, "m");
             assert_eq!(metadata.usage, None);
+            assert_eq!(metadata.llama, None);
+            assert_eq!(metadata.vllm, None);
         }
     }
 
     #[test]
-    fn malformed_metadata_degrades_to_none_with_a_warning() {
-        // The deliberate degrade path: every section malformed at once, each
-        // one warning and dropping to None, and the call still succeeds. The
-        // `timings` and `metrics` extensions stay in the reassembled response
-        // and are not read here, so only the model and the usage can warn.
+    fn malformed_metadata_degrades_to_none_with_bounded_escaped_diagnostics() {
         let body = json!({
             "model": 7,
             "choices": reply_choice(),
@@ -760,7 +891,21 @@ mod tests {
         let (metadata, warnings) = with_warn_count(&body);
         assert_eq!(metadata.model, "", "a non-string model records as empty");
         assert_eq!(metadata.usage, None, "non-numeric token counts degrade");
-        assert_eq!(warnings, 2, "each malformed section warns exactly once");
+        assert_eq!(metadata.llama, None, "incomplete timings degrade");
+        assert_eq!(metadata.vllm, None, "array metrics degrade");
+        assert_eq!(warnings, 4, "each malformed section warns exactly once");
+
+        for section in ["usage", "timings", "metrics"] {
+            for payload in ["x".repeat(100_000), "\u{0007}".repeat(10_000)] {
+                let mut body = json!({ "model": "m", "choices": reply_choice() });
+                body[section] = Value::String(payload);
+                let meta = response_metadata(&body);
+                assert_eq!(meta.diagnostics.len(), 1, "{section}");
+                let line = &meta.diagnostics[0];
+                assert!(line.chars().count() <= 2000);
+                assert!(!line.chars().any(char::is_control));
+            }
+        }
     }
 
     #[test]

@@ -7,11 +7,10 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
+use gateway_types::{ClientTiming, CompletionResult, Error, ErrorCode};
 use serde_json::json;
 
 use super::super::*;
-use crate::error::ErrorKind;
-use crate::reply::Outcome;
 use crate::transport::tests::{sse_body, sse_events};
 
 /// A chunk source over canned chunks; it never pends, so the tests need
@@ -58,13 +57,13 @@ fn read_body_capped_refuses_an_advertised_oversize_length_before_reading() {
         "response body",
     ))
     .expect_err("an advertised length over the cap is refused");
-    assert_eq!(err.kind, ErrorKind::MalformedResponse);
+    assert_eq!(err.code, ErrorCode::MalformedResponse);
     assert_eq!(
         err.to_string(),
         "the model backend sent a reply that could not be understood: \
 response body of 100 bytes exceeds the 8-byte limit"
     );
-    assert_eq!(err.message, err.summary);
+    assert_eq!(err.message, err.prose);
     assert_eq!(source.0.len(), 1, "nothing was read");
 }
 
@@ -78,7 +77,7 @@ fn read_body_capped_refuses_streamed_chunks_over_the_cap() {
         "response body",
     ))
     .expect_err("chunks past the cap are refused");
-    assert_eq!(err.kind, ErrorKind::MalformedResponse);
+    assert_eq!(err.code, ErrorCode::MalformedResponse);
     assert_eq!(
         err.to_string(),
         "the model backend sent a reply that could not be understood: \
@@ -127,10 +126,16 @@ fn read_completion_stream_reassembles_the_turn_and_times_it_on_the_injected_cloc
         now,
     ))
     .expect("a whole stream reassembles");
-    assert_eq!(completion.outcome, Outcome::Text("hello".to_owned()));
-    assert_eq!(completion.finish_reason.as_deref(), Some("stop"));
+    assert_eq!(
+        completion.result(),
+        &CompletionResult::Text("hello".to_owned())
+    );
+    assert_eq!(completion.finish_reason(), Some("stop"));
     assert_eq!(seen.borrow().len(), 2, "one live delta per text fragment");
-    let timing = completion.timing.as_ref().expect("timing is measured");
+    let timing = completion
+        .metrics()
+        .and_then(|metrics| metrics.client.as_ref())
+        .expect("timing is measured");
     // Rounding makes every timing a whole microsecond, so the serialized
     // text is exact and short: there is no epsilon left to choose.
     assert_eq!(
@@ -138,8 +143,8 @@ fn read_completion_stream_reassembles_the_turn_and_times_it_on_the_injected_cloc
         r#"{"ttft_ms":10.0,"mean_itl_ms":10.0,"e2e_ms":30.0}"#
     );
     assert_eq!(
-        completion.request,
-        json!({ "model": "m" }),
+        completion.raw().expect("raw exchange").request(),
+        &json!({ "model": "m" }),
         "the completion carries back the request body the transport sent"
     );
 }
@@ -169,12 +174,13 @@ fn read_completion_stream_labels_the_completion_with_the_model_its_request_named
         ))
         .expect("a whole stream reassembles");
         assert_eq!(
-            completion.model, "routed-to",
+            completion.model(),
+            "routed-to",
             "the label is the requested model, whatever the body named ({body_model:?})"
         );
         if body_model.is_none() {
             assert_eq!(
-                completion.diagnostics,
+                completion.metadata_diagnostics(),
                 ["completion response named no string `model`; labeled with the requested model"],
                 "the diagnostic says where the label came from"
             );
@@ -219,7 +225,10 @@ fn read_completion_stream_rounds_timings_to_microseconds_for_the_log() {
         now,
     ))
     .expect("a whole stream reassembles");
-    let timing = completion.timing.as_ref().expect("timing is measured");
+    let timing = completion
+        .metrics()
+        .and_then(|metrics| metrics.client.as_ref())
+        .expect("timing is measured");
     let text = serde_json::to_string(timing).expect("timing serializes");
     assert_eq!(
         text, r#"{"ttft_ms":1234.568,"mean_itl_ms":333.333,"e2e_ms":3703.704}"#,
@@ -243,7 +252,7 @@ fn read_completion_stream_refuses_a_stream_over_the_byte_cap() {
         || started,
     ))
     .expect_err("an oversize stream is refused");
-    assert_eq!(err.kind, ErrorKind::MalformedResponse);
+    assert_eq!(err.code, ErrorCode::MalformedResponse);
     assert_eq!(
         err.to_string(),
         "the model backend sent a reply that could not be understood: \
@@ -265,20 +274,21 @@ fn read_completion_stream_refuses_a_stream_without_the_sentinel() {
         || started,
     ))
     .expect_err("a cut-off stream is refused");
-    assert_eq!(err.kind, ErrorKind::MalformedResponse);
+    assert_eq!(err.code, ErrorCode::MalformedResponse);
     assert_eq!(
         err.to_string(),
         "the model backend sent a reply that could not be understood: \
 completion stream ended without the [DONE] sentinel"
     );
-    assert_eq!(err.message, err.summary);
+    assert_eq!(err.message, err.prose);
 }
 
 #[test]
 fn read_completion_stream_returns_the_source_failure_as_is() {
-    let timed_out = Error::new(ErrorKind::Timeout, "no chunk in time").with_cause(
-        &std::io::Error::new(std::io::ErrorKind::TimedOut, "deadline"),
-    );
+    let timed_out =
+        Error::new(ErrorCode::Timeout, "no chunk in time", "no chunk in time").with_cause(
+            &std::io::Error::new(std::io::ErrorKind::TimedOut, "deadline"),
+        );
     let mut source = Canned(VecDeque::from([
         Ok(sse_events(&[text_chunk("par")]).into_bytes()),
         Err(timed_out.clone()),
@@ -294,7 +304,7 @@ fn read_completion_stream_returns_the_source_failure_as_is() {
     ))
     .expect_err("a read failure fails the round");
     assert_eq!(err, timed_out);
-    assert_eq!(err.kind, ErrorKind::Timeout);
-    assert_eq!(err.summary, "no chunk in time");
+    assert_eq!(err.code, ErrorCode::Timeout);
+    assert_eq!(err.prose, "no chunk in time");
     assert_eq!(err.message, "no chunk in time: deadline");
 }

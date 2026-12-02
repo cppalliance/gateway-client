@@ -1,34 +1,42 @@
-//! The HTTP transport: the gateway client and bounded SSE response reading.
+//! The HTTP transport: the gateway client, catalog fetching, and bounded SSE
+//! response reading.
 //!
 //! The request body, the stream reassembly, and the read loop that applies
 //! the byte cap and measures the timing are the shared wire code in
-//! `wire`; this file owns only what touches the wire: sending, the
-//! per-receive timeout, the chunk closure, and the clock the read loop is
-//! handed.
+//! `wire` and `gateway-types`; this file owns only what touches the wire:
+//! sending, the per-receive timeout, the chunk closure, and the clock the read
+//! loop is handed.
 
 use std::fmt;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::time::{Duration, Instant};
 
+use gateway_types::{
+    BoxFuture, Completion, CompletionOptions, Delta, Error, ErrorCode, InferenceBroker, Message,
+    ModelBinding, ModelCatalog, ModelId, ModelInfo, PieceSink, Round, ThinkingMode, ToolSchema,
+    build_request_body, escape_controls, make_classify_http_failure_error,
+};
 use reqwest::Client;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::time;
+use tokio::time::error::Elapsed;
 
-use crate::error::{Error, make_classify_http_failure_error};
 use crate::gateway::{GatewayEndpoint, SecretString};
-use crate::reply::Reply;
-use crate::request::{Options, Tool, build_request_body};
-use crate::wire::stream::{StreamDelta, escape_controls, read_body_capped, read_completion_stream};
+use crate::wire::stream::{read_body_capped, read_completion_stream};
 
-/// A client that sends chat completion requests to one gateway URL.
+/// Alias for [`GatewayClient`], matching the Harness inference-broker name.
+pub type GatewayBroker = GatewayClient;
+
+/// A client that sends chat-completion and model-list requests to one gateway
+/// URL and implements [`InferenceBroker`].
 ///
 /// The client usually presents the gateway's shared bearer key on every
 /// request. The key is optional: by default, a gateway on the same machine
 /// admits keyless loopback callers. A keyless client
-/// ([`GatewayChat::keyless`]) omits the `Authorization` header entirely.
+/// ([`GatewayClient::keyless`]) omits the `Authorization` header entirely.
 #[derive(Clone)]
-pub struct GatewayChat {
-    /// The HTTP client, or `None` when built with [`GatewayChat::disabled`].
+pub struct GatewayClient {
+    /// The HTTP client, or `None` when built with [`GatewayClient::disabled`].
     http: Option<Client>,
     base_url: String,
     /// The bearer presented on every request, or `None` to present nothing.
@@ -47,19 +55,108 @@ const DEFAULT_MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum escaped characters kept from a non-success response body.
 const MAX_ERROR_BODY_CHARS: usize = 2000;
 
-impl fmt::Debug for GatewayChat {
+/// Wire shape of one entry from gateway `GET /v1/models`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ModelsListEntry {
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) description: String,
+    #[serde(default)]
+    pub(crate) context: Option<u32>,
+    #[serde(default)]
+    pub(crate) thinking: Option<ThinkingMode>,
+    #[serde(default)]
+    pub(crate) provider: Option<String>,
+}
+
+/// Wire shape of gateway `GET /v1/models`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ModelsListResponse {
+    pub(crate) data: Vec<ModelsListEntry>,
+}
+
+/// A send or read that failed: `Timeout` when `error` was a timeout and
+/// `Transport` otherwise, with `error` appended to the message as its cause.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "a `map_err` adapter takes the error by value"
+)]
+pub(crate) fn from_reqwest(error: reqwest::Error) -> Error {
+    let code = if error.is_timeout() {
+        ErrorCode::Timeout
+    } else {
+        ErrorCode::Transport
+    };
+    Error::phrased(code).with_cause(&error)
+}
+
+/// A receive deadline that elapsed: a `Timeout` with the elapsed error
+/// appended to the message as its cause.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "a `map_err` adapter takes the error by value"
+)]
+fn from_elapsed(error: Elapsed) -> Error {
+    Error::phrased(ErrorCode::Timeout).with_cause(&error)
+}
+
+/// Builds a `MalformedResponse` failure with `specific` in both message and
+/// prose, and appends bounded, control-escaped provider `detail` to the
+/// message after `: ` so provider text never reaches the model.
+fn malformed_detail(specific: &str, detail: &str) -> Error {
+    Error::malformed(specific).with_detail(&escape_controls(detail, MAX_ERROR_BODY_CHARS))
+}
+
+/// Builds the Engine's [`ModelCatalog`] from the entries the server returned.
+///
+/// An entry with no context window is skipped, because it is not an inference
+/// model. A zero window is refused. An entry that has a window and no thinking
+/// mode is refused.
+pub(crate) fn catalog_from_entries(entries: Vec<ModelsListEntry>) -> Result<ModelCatalog, Error> {
+    let mut infos = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some(context) = entry.context else {
+            continue;
+        };
+        let id = ModelId::gateway(entry.id).map_err(|error| {
+            Error::malformed(format!("model catalog entry has an invalid id: {error}"))
+        })?;
+        let context = NonZeroU32::new(context).ok_or_else(|| {
+            malformed_detail("a model declares a zero-token context window", id.name())
+        })?;
+        let thinking = entry.thinking.ok_or_else(|| {
+            malformed_detail(
+                "a model declares a context window but no thinking mode",
+                id.name(),
+            )
+        })?;
+        let info = ModelInfo::new(id, entry.description, context, thinking);
+        infos.push(match entry.provider {
+            Some(provider) => info.with_provider(provider),
+            None => info,
+        });
+    }
+    ModelCatalog::new(infos).map_err(|error| {
+        malformed_detail(
+            "gateway returned an inconsistent model catalog",
+            &error.to_string(),
+        )
+    })
+}
+
+impl fmt::Debug for GatewayClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The bearer key is a credential and must never appear in Debug output,
         // logs, or panic messages. It is redacted to a fixed marker regardless of
         // whether one is set, so no length or presence signal leaks either.
-        f.debug_struct("GatewayChat")
+        f.debug_struct("GatewayClient")
             .field("base_url", &self.base_url)
             .field("key", &"<redacted>")
             .finish_non_exhaustive()
     }
 }
 
-impl GatewayChat {
+impl GatewayClient {
     /// Builds a client that sends requests to `endpoint` with `key` as the
     /// bearer key.
     ///
@@ -67,8 +164,8 @@ impl GatewayChat {
     /// [`SecretString`], which keeps it redacted. [`Gateway::client`](crate::Gateway::client)
     /// builds its client this way when the Gateway has a key.
     #[must_use]
-    pub fn new(endpoint: GatewayEndpoint, key: SecretString) -> GatewayChat {
-        GatewayChat::http(endpoint, Some(key))
+    pub fn new(endpoint: GatewayEndpoint, key: SecretString) -> GatewayClient {
+        GatewayClient::http(endpoint, Some(key))
     }
 
     /// Builds a client whose requests omit the `Authorization` header that
@@ -78,19 +175,19 @@ impl GatewayChat {
     /// gateway trusts keyless loopback callers, unless its operator set
     /// `trust_loopback = false`. On a shared machine, that trust also covers
     /// every other OS account there. Against any other gateway, the requests
-    /// fail with an `Unavailable`-kind error when the gateway answers 401.
+    /// fail with an `Unavailable` error when the gateway answers 401.
     ///
     /// This constructor accepts an endpoint with any host, so the caller
     /// decides when a keyless client is appropriate.
     /// [`Gateway::find_env`](crate::Gateway::find_env) decides by
     /// [`GatewayEndpoint::is_loopback`].
     #[must_use]
-    pub fn keyless(endpoint: GatewayEndpoint) -> GatewayChat {
-        GatewayChat::http(endpoint, None)
+    pub fn keyless(endpoint: GatewayEndpoint) -> GatewayClient {
+        GatewayClient::http(endpoint, None)
     }
 
-    fn http(endpoint: GatewayEndpoint, key: Option<SecretString>) -> GatewayChat {
-        GatewayChat {
+    fn http(endpoint: GatewayEndpoint, key: Option<SecretString>) -> GatewayClient {
+        GatewayClient {
             http: Some(Client::new()),
             base_url: endpoint.url,
             key,
@@ -106,8 +203,8 @@ impl GatewayChat {
     /// `Unavailable`. The client reads no gateway configuration and sends no
     /// HTTP request.
     #[must_use]
-    pub fn disabled() -> GatewayChat {
-        GatewayChat {
+    pub fn disabled() -> GatewayClient {
+        GatewayClient {
             http: None,
             base_url: String::new(),
             key: None,
@@ -131,13 +228,107 @@ impl GatewayChat {
         mut self,
         receive_timeout: Duration,
         max_response_bytes: NonZeroU64,
-    ) -> GatewayChat {
+    ) -> GatewayClient {
         self.receive_timeout = receive_timeout;
         self.max_response_bytes = max_response_bytes.get();
         self
     }
 
-    /// Sends a list of messages to the gateway and returns the model's reply.
+    /// Fetches the raw `/models` entries from the server.
+    async fn fetch_raw_models(&self) -> Result<Vec<ModelsListEntry>, Error> {
+        let Some(http) = &self.http else {
+            return Err(Error::unavailable());
+        };
+        let mut request = http.get(format!("{}/models", self.base_url));
+        if let Some(key) = &self.key {
+            request = request.bearer_auth(key.expose_secret());
+        }
+        let mut response = time::timeout(self.receive_timeout, request.send())
+            .await
+            .map_err(from_elapsed)?
+            .map_err(from_reqwest)?;
+        let status = response.status();
+        let timeout = self.receive_timeout;
+        if !status.is_success() {
+            let mut buffer = Vec::with_capacity(MAX_ERROR_BODY_CHARS);
+            while buffer.len() < MAX_ERROR_BODY_CHARS {
+                match time::timeout(timeout, response.chunk())
+                    .await
+                    .map_err(from_elapsed)?
+                    .map_err(from_reqwest)?
+                {
+                    Some(chunk) => {
+                        let take = (MAX_ERROR_BODY_CHARS - buffer.len()).min(chunk.len());
+                        buffer.extend_from_slice(&chunk[..take]);
+                        if take < chunk.len() {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            let body = escape_controls(&String::from_utf8_lossy(&buffer), MAX_ERROR_BODY_CHARS);
+            return Err(make_classify_http_failure_error(status.as_u16(), &body));
+        }
+        let content_length = response.content_length();
+        let body = read_body_capped(
+            async move || {
+                time::timeout(timeout, response.chunk())
+                    .await
+                    .map_err(from_elapsed)?
+                    .map_err(from_reqwest)
+            },
+            content_length,
+            self.max_response_bytes,
+            "model list body",
+        )
+        .await?;
+        let list: ModelsListResponse = serde_json::from_slice(&body).map_err(|error| {
+            Error::malformed("model list response was not valid JSON").with_cause(&error)
+        })?;
+        Ok(list.data)
+    }
+
+    /// Fetches the model list from the server's `/models` endpoint.
+    ///
+    /// Every entry the server lists comes back as a [`ModelInfo`], including
+    /// entries with no context window or thinking mode, which a stock
+    /// OpenAI-compatible server omits.
+    ///
+    /// # Errors
+    /// Returns an [`Error`] with code:
+    /// - `Unavailable` when this client was built with [`GatewayClient::disabled`],
+    ///   or when the server answers 401 or 403;
+    /// - `Transport` or `Timeout` when the HTTP request or a response read fails;
+    /// - the code the classifier picks when the server returns a status outside
+    ///   the 2xx range;
+    /// - `MalformedResponse` when the body is not a valid model list, an entry
+    ///   has an invalid model id, or an entry declares a zero-token context
+    ///   window.
+    pub async fn fetch_models(&self) -> Result<Vec<ModelInfo>, Error> {
+        let entries = self.fetch_raw_models().await?;
+        let mut models = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let id = ModelId::gateway(entry.id).map_err(|error| {
+                Error::malformed(format!("model catalog entry has an invalid id: {error}"))
+            })?;
+            let context = match entry.context {
+                None => None,
+                Some(raw) => Some(NonZeroU32::new(raw).ok_or_else(|| {
+                    malformed_detail("a model declares a zero-token context window", id.name())
+                })?),
+            };
+            let info = ModelInfo::new(id, entry.description, context, entry.thinking);
+            models.push(match entry.provider {
+                Some(provider) => info.with_provider(provider),
+                None => info,
+            });
+        }
+        Ok(models)
+    }
+
+    /// Sends a list of messages to the gateway and returns the model's
+    /// [`Completion`].
     ///
     /// `messages` is a slice of anything that serde writes as a
     /// chat-completions message. The client checks only that the slice writes
@@ -148,11 +339,11 @@ impl GatewayChat {
     /// summary chunk that reports token usage. The client reassembles the
     /// streamed fragments into the body a buffered chat completion response
     /// would carry. It calls `on_delta` with each text or reasoning
-    /// fragment, as a [`StreamDelta`], as soon as the fragment arrives. A
+    /// fragment, as a [`Delta`], as soon as the fragment arrives. A
     /// caller that ignores the fragments passes an empty closure.
     ///
-    /// The returned [`Reply`] holds the reassembled turn, the usage parsed
-    /// from the stream's summary chunk, and a
+    /// The returned [`Completion`] holds the reassembled turn, the usage and
+    /// backend timings parsed from the stream, and a
     /// [`ClientTiming`](crate::ClientTiming) measured on this client's own
     /// clock: time to first token, mean inter-token latency, and end-to-end
     /// time.
@@ -165,16 +356,16 @@ impl GatewayChat {
     /// `tools` field, so the request is a plain chat completion.
     ///
     /// The request names the model that `options` names, and the returned
-    /// reply is labeled with that name, whatever name the response gave. The
-    /// optional `temperature`, `max_tokens`, and `thinking` settings in
+    /// completion is labeled with that name, whatever name the response gave.
+    /// The optional `temperature`, `max_tokens`, and `thinking` settings in
     /// `options` extend the request when present.
     ///
     /// # Errors
-    /// Returns an [`Error`] whose [`kind`](Error::kind) is always one of the
+    /// Returns an [`Error`] whose [`code`](Error::code) is always one of the
     /// following:
-    /// - `Unavailable` when this client was built with [`GatewayChat::disabled`],
+    /// - `Unavailable` when this client was built with [`GatewayClient::disabled`],
     ///   or when the gateway answers 401 or 403.
-    /// - `InvalidRequest` when `messages` does not write as an array of
+    /// - `InvalidValue` when `messages` does not write as an array of
     ///   objects that each have a string `role`.
     /// - `Timeout` when the request timeout elapses before the response
     ///   headers or the next body chunk arrive.
@@ -187,17 +378,17 @@ impl GatewayChat {
     /// - `MalformedResponse` when the stream exceeds the response size cap,
     ///   a chunk fails to parse as usable JSON (a JSON decode error is kept
     ///   in the error's message), or the stream ends before the `[DONE]`
-    ///   sentinel. It is also the kind when a `length` or `content_filter`
+    ///   sentinel. It is also the code when a `length` or `content_filter`
     ///   finish reason cuts off a batch of tool calls, because partial
     ///   arguments must not run.
     /// - `EmptyReply` when the turn has zero tool calls and blank text.
     pub async fn complete<M: Serialize + Sync>(
         &self,
         messages: &[M],
-        tools: Option<&[Tool]>,
-        options: &Options,
-        on_delta: impl Fn(StreamDelta),
-    ) -> Result<Reply, Error> {
+        tools: Option<&[ToolSchema]>,
+        options: &CompletionOptions,
+        on_delta: impl Fn(Delta),
+    ) -> Result<Completion, Error> {
         let Some(http) = &self.http else {
             return Err(Error::unavailable());
         };
@@ -215,8 +406,8 @@ impl GatewayChat {
         }
         let mut response = time::timeout(self.receive_timeout, request.send())
             .await
-            .map_err(Error::from_elapsed)?
-            .map_err(Error::from_reqwest)?;
+            .map_err(from_elapsed)?
+            .map_err(from_reqwest)?;
 
         let status = response.status();
         let content_length = response.content_length();
@@ -224,8 +415,8 @@ impl GatewayChat {
         let next_chunk = async move || {
             time::timeout(timeout, response.chunk())
                 .await
-                .map_err(Error::from_elapsed)?
-                .map_err(Error::from_reqwest)
+                .map_err(from_elapsed)?
+                .map_err(from_reqwest)
         };
         if !status.is_success() {
             let raw_body = read_body_capped(
@@ -256,6 +447,44 @@ impl GatewayChat {
             Instant::now,
         )
         .await
+    }
+}
+
+impl InferenceBroker for GatewayClient {
+    fn models(&self) -> BoxFuture<'static, Result<ModelCatalog, Error>> {
+        let client = self.clone();
+        Box::pin(async move {
+            let entries = client.fetch_raw_models().await?;
+            catalog_from_entries(entries)
+        })
+    }
+
+    fn supports_streaming(&self) -> bool {
+        true
+    }
+
+    fn chat(
+        &self,
+        _binding: ModelBinding,
+        messages: Vec<Message>,
+        tools: Vec<ToolSchema>,
+        options: CompletionOptions,
+        _round: Round,
+        on_piece: Option<PieceSink>,
+    ) -> BoxFuture<'static, Result<Box<Completion>, Error>> {
+        let client = self.clone();
+        Box::pin(async move {
+            let tools = (!tools.is_empty()).then_some(tools.as_slice());
+            let on_delta = move |delta: Delta| {
+                if let Some(sink) = on_piece.as_ref() {
+                    sink(delta);
+                }
+            };
+            client
+                .complete(&messages, tools, &options, on_delta)
+                .await
+                .map(Box::new)
+        })
     }
 }
 

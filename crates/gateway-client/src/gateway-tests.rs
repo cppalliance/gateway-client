@@ -181,8 +181,9 @@ fn the_debug_form_of_a_gateway_never_shows_its_key() {
 
 #[cfg(feature = "discovery")]
 mod discovery {
+    use gateway_types::ErrorCode;
+
     use super::*;
-    use crate::error::ErrorKind;
 
     /// The pinned copy of the Gateway's contract fixture.
     const FIXTURE: &str = include_str!("../tests/fixtures/gateway.json");
@@ -219,7 +220,7 @@ mod discovery {
     #[test]
     fn a_file_from_a_gateway_older_than_the_minimum_is_refused() {
         let error = Gateway::from_file(fixture_with_version("0.2.9")).expect_err("too old");
-        assert_eq!(error.kind, ErrorKind::Unavailable);
+        assert_eq!(error.code, ErrorCode::Unavailable);
         assert!(
             error.message.contains("the gateway is too old"),
             "{error:?}"
@@ -229,7 +230,7 @@ mod discovery {
     #[test]
     fn a_file_with_a_version_that_is_not_three_numbers_is_refused() {
         let error = Gateway::from_file(fixture_with_version("nightly")).expect_err("no version");
-        assert_eq!(error.kind, ErrorKind::Unavailable);
+        assert_eq!(error.code, ErrorCode::Unavailable);
         assert!(error.message.contains("not major.minor.patch"), "{error:?}");
     }
 
@@ -237,7 +238,7 @@ mod discovery {
     fn a_run_dir_with_no_file_says_no_gateway_is_running() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let error = Gateway::find_in(dir.path()).expect_err("no file means no gateway");
-        assert_eq!(error.kind, ErrorKind::Unavailable);
+        assert_eq!(error.code, ErrorCode::Unavailable);
         assert!(error.message.contains("no gateway is running"), "{error:?}");
         assert!(
             error.message.contains(&dir.path().display().to_string()),
@@ -253,7 +254,7 @@ mod discovery {
         json["port"] = serde_json::Value::from(0);
         std::fs::write(dir.path().join("gateway.json"), json.to_string()).expect("write the file");
         let error = Gateway::find_in(dir.path()).expect_err("port 0 is invalid");
-        assert_eq!(error.kind, ErrorKind::Unavailable);
+        assert_eq!(error.code, ErrorCode::Unavailable);
         assert!(error.message.contains("gateway.json"), "{error:?}");
         assert!(!error.message.contains("fixture-key"), "{error:?}");
     }
@@ -265,7 +266,7 @@ mod discovery {
         // probe. The reader reports it and leaves the file alone.
         let dir = run_dir_with_fixture_of_this_process();
         let error = Gateway::find_in(dir.path()).expect_err("this process is not a gateway");
-        assert_eq!(error.kind, ErrorKind::Unavailable);
+        assert_eq!(error.code, ErrorCode::Unavailable);
         assert!(error.message.contains("is stale"), "{error:?}");
         assert!(!error.message.contains("fixture-key"), "{error:?}");
         assert!(

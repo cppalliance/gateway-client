@@ -5,7 +5,7 @@
 //! `http://127.0.0.1:8081/v1`, and `RUNVIL_GATEWAY_API_KEY` to its key when it
 //! needs one. Pass the model name as the first argument.
 
-use gateway_client::{Gateway, Message, Options, Outcome, Role, StreamDelta};
+use gateway_client::{CompletionOptions, CompletionResult, Delta, Gateway, Message, Role};
 
 #[tokio::main]
 async fn main() -> Result<(), gateway_client::Error> {
@@ -13,24 +13,29 @@ async fn main() -> Result<(), gateway_client::Error> {
         .nth(1)
         .unwrap_or_else(|| "default".to_owned());
     let client = Gateway::find_env()?.client();
-    let reply = client
+    let completion = client
         .complete(
             &[Message::text(Role::User, "Why is the sky blue?")],
             None,
-            &Options::new(model),
+            &CompletionOptions::new(model),
             |delta| {
-                if let StreamDelta::Text(text) = delta {
+                if let Delta::Text(text) = delta {
                     print!("{text}");
                 }
             },
         )
         .await?;
     println!();
-    match &reply.outcome {
-        Outcome::Text(_) => {}
-        Outcome::ToolCalls(calls) => println!("the model asked for {} tool calls", calls.len()),
+    match completion.result() {
+        CompletionResult::Text(_) => {}
+        CompletionResult::ToolCalls(calls) => {
+            println!("the model asked for {} tool calls", calls.len());
+        }
     }
-    if let Some(usage) = &reply.usage {
+    if let Some(usage) = completion
+        .metrics()
+        .and_then(|metrics| metrics.usage.as_ref())
+    {
         println!(
             "{} prompt tokens, {} reply tokens",
             usage.prompt_tokens, usage.completion_tokens

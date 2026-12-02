@@ -9,9 +9,9 @@
 //! the environment unless the program asks.
 //!
 //! A setup error happens before the client sends its first request. It is an
-//! [`InvalidConfig`](crate::ErrorKind::InvalidConfig) whose message names the
+//! [`InvalidValue`](crate::ErrorCode::InvalidValue) whose message names the
 //! environment variable or the rule that failed, never a key, and whose
-//! `reason` is `missing_env`, `invalid_env`, `invalid_config`, or
+//! [`ErrorFact::Reason`] is `missing_env`, `invalid_env`, `invalid_config`, or
 //! `empty_secret`.
 
 use std::env::{self, VarError};
@@ -19,14 +19,15 @@ use std::fmt;
 #[cfg(feature = "discovery")]
 use std::path::Path;
 
+#[cfg(feature = "discovery")]
+use gateway_types::ErrorCode;
+use gateway_types::{Error, ErrorFact};
+use serde_json::Value;
 use url::{Host, Url};
 
 #[cfg(feature = "discovery")]
 use crate::discovery::{self, DiscoveryFile};
-use crate::error::Error;
-#[cfg(feature = "discovery")]
-use crate::error::ErrorKind;
-use crate::transport::GatewayChat;
+use crate::transport::GatewayClient;
 
 /// The environment variable that names the Gateway's API root.
 const DEFAULT_URL_VAR: &str = "RUNVIL_GATEWAY_URL";
@@ -48,14 +49,14 @@ impl SecretString {
     /// Wraps a secret so it is redacted everywhere it is formatted.
     ///
     /// # Errors
-    /// Returns an [`InvalidConfig`](crate::ErrorKind::InvalidConfig) error with the
-    /// reason `empty_secret` when `secret` is empty, so a client can never be
-    /// built to authenticate with a blank bearer credential.
+    /// Returns an [`InvalidValue`](crate::ErrorCode::InvalidValue) error with
+    /// the reason `empty_secret` when `secret` is empty, so a client can never
+    /// be built to authenticate with a blank bearer credential.
     pub fn new(secret: impl Into<String>) -> Result<SecretString, Error> {
         let secret = secret.into();
         if secret.is_empty() {
             return Err(Error::setup("empty_secret", "secret must not be empty")
-                .with_summary("The secret is empty. Supply a non-empty secret."));
+                .with_prose("The secret is empty. Supply a non-empty secret."));
         }
         Ok(SecretString(secret))
     }
@@ -101,11 +102,11 @@ impl GatewayEndpoint {
     /// The URL is checked with a strict URL parser.
     ///
     /// # Errors
-    /// Returns an `invalid_config` setup error ([`InvalidConfig`](crate::ErrorKind::InvalidConfig))
-    /// when `url` fails to parse as
-    /// an absolute URL, uses a scheme other than `http` or `https`, omits the
-    /// host, embeds credentials (a `user:pass@` component), or has a query or
-    /// fragment.
+    /// Returns an `invalid_config` setup error
+    /// ([`InvalidValue`](crate::ErrorCode::InvalidValue)) when `url` fails to
+    /// parse as an absolute URL, uses a scheme other than `http` or `https`,
+    /// omits the host, embeds credentials (a `user:pass@` component), or has a
+    /// query or fragment.
     /// A query or fragment is rejected because an API root is a bare path.
     /// No error includes `url`, because a URL can contain a credential.
     pub fn new(url: &str) -> Result<GatewayEndpoint, Error> {
@@ -221,10 +222,10 @@ impl Gateway {
 
     /// A client for this Gateway. It sends the key when there is one.
     #[must_use]
-    pub fn client(&self) -> GatewayChat {
+    pub fn client(&self) -> GatewayClient {
         match &self.key {
-            Some(key) => GatewayChat::new(self.endpoint.clone(), key.clone()),
-            None => GatewayChat::keyless(self.endpoint.clone()),
+            Some(key) => GatewayClient::new(self.endpoint.clone(), key.clone()),
+            None => GatewayClient::keyless(self.endpoint.clone()),
         }
     }
 
@@ -237,7 +238,7 @@ impl Gateway {
     /// empty key counts as missing.
     ///
     /// # Errors
-    /// Returns an [`InvalidConfig`](crate::ErrorKind::InvalidConfig) error
+    /// Returns an [`InvalidValue`](crate::ErrorCode::InvalidValue) error
     /// when the URL is missing or invalid, when either variable is set to a
     /// value that is not valid Unicode, or when the host is not loopback and
     /// the key is missing or empty.
@@ -266,7 +267,7 @@ impl Gateway {
     /// is live. A program on an async runtime calls it from a blocking task.
     ///
     /// # Errors
-    /// Returns an [`Unavailable`](crate::ErrorKind::Unavailable) error when
+    /// Returns an [`Unavailable`](crate::ErrorCode::Unavailable) error when
     /// the home directory cannot be found, when there is no file, when the
     /// file is invalid or names a Gateway that is not live, or when the
     /// Gateway is older than this client works with. The error says which.
@@ -274,7 +275,7 @@ impl Gateway {
     pub fn find() -> Result<Gateway, Error> {
         let Some(run_dir) = discovery::default_run_dir() else {
             return Err(Error::specific(
-                ErrorKind::Unavailable,
+                ErrorCode::Unavailable,
                 "the user's home directory could not be found",
             ));
         };
@@ -289,7 +290,7 @@ impl Gateway {
     pub fn find_in(run_dir: &Path) -> Result<Gateway, Error> {
         let Some(file) = discovery::read_live(run_dir)? else {
             return Err(Error::specific(
-                ErrorKind::Unavailable,
+                ErrorCode::Unavailable,
                 format!(
                     "no gateway is running: there is no gateway.json in {}",
                     run_dir.display()
@@ -339,7 +340,7 @@ fn make_missing_env_error(name: &str) -> Error {
         "missing_env",
         format!("missing environment variable: {name}"),
     );
-    error.name = Some(name.into());
+    error.facts.insert(ErrorFact::Name, Value::from(name));
     error
 }
 
@@ -350,7 +351,7 @@ fn make_invalid_env_error(name: &str) -> Error {
         "invalid_env",
         format!("environment variable is set but not valid Unicode: {name}"),
     );
-    error.name = Some(name.into());
+    error.facts.insert(ErrorFact::Name, Value::from(name));
     error
 }
 

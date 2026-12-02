@@ -200,8 +200,10 @@ jobs:
 
       - name: Surface listing
         run: |
-          cargo public-api --simplified -p gateway-client > "$RUNNER_TEMP/public-api.txt"
-          diff -u crates/gateway-client/public-api.txt "$RUNNER_TEMP/public-api.txt"
+          cargo public-api --simplified -p gateway-types > "$RUNNER_TEMP/gateway-types-public-api.txt"
+          diff -u crates/gateway-types/public-api.txt "$RUNNER_TEMP/gateway-types-public-api.txt"
+          cargo public-api --simplified -p gateway-client > "$RUNNER_TEMP/gateway-client-public-api.txt"
+          diff -u crates/gateway-client/public-api.txt "$RUNNER_TEMP/gateway-client-public-api.txt"
 
   # The custom lints, the dylint library in cppalliance/dylints at the
   # rev the root Cargo.toml's [workspace.metadata.dylint] pins. `cargo
@@ -254,8 +256,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
 
-      - name: Build the client at the floor
-        run: cargo build --locked -p gateway-client
+      - name: Build the workspace at the floor
+        run: cargo build --locked --workspace
 
   # Single required status check for branch protection: it fails when any
   # job fails or is cancelled, so a cancelled job cannot read as green.
