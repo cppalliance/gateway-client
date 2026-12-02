@@ -417,7 +417,8 @@ impl GatewayClient {
     /// - `InvalidValue` when `messages` does not write as an array of
     ///   objects that each have a string `role`.
     /// - `ToolSchemaInvalid` when a tool in a non-empty `tools` slice has an
-    ///   invalid effective wire name or a non-object `input_schema`.
+    ///   invalid effective wire name, a non-object `input_schema`, or a
+    ///   duplicate effective wire name.
     /// - `Timeout` when the request timeout elapses before the response
     ///   headers or the next body chunk arrive.
     /// - `Transport` on any other transport failure, such as a failed
