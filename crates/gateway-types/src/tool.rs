@@ -35,7 +35,7 @@ pub struct ToolInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack: Option<String>,
     /// An explicit function name advertised to a model on the wire, overriding
-    /// [`ToolInfo::effective_wire_name`]'s derived default.
+    /// the derived default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wire_name: Option<String>,
     /// A short human-facing display title.
@@ -318,9 +318,12 @@ impl ToolInfo {
         }
     }
 
-    /// Returns the wire name advertised to a model: [`ToolInfo::wire_name`]
-    /// when set, otherwise `"<pack>_<name>"` or [`ToolInfo::name`] with every
-    /// `'/'` and `'.'` replaced by `'_'`.
+    /// Returns [`ToolInfo::wire_name`] when set, otherwise derives a wire name
+    /// from [`ToolInfo::pack`] (when `Some`) and [`ToolInfo::name`] by joining
+    /// `"<pack>_<name>"` and replacing every `'/'` and `'.'` with `'_'`.
+    ///
+    /// When [`ToolInfo::pack`] is `None`, such as before a host attaches pack
+    /// membership, derivation uses [`ToolInfo::name`] alone.
     #[must_use]
     pub fn effective_wire_name(&self) -> Cow<'_, str> {
         if let Some(wire) = self.wire_name.as_deref() {
