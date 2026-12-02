@@ -18,6 +18,7 @@ pub use gateway_client::ModelCatalog
 pub use gateway_client::ModelId
 pub use gateway_client::ModelInfo
 pub use gateway_client::ModelInvocation
+pub use gateway_client::ModelKind
 pub use gateway_client::ModelRole
 pub use gateway_client::ModelSet
 pub use gateway_client::OfflineBroker

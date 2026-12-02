@@ -45,8 +45,8 @@
 pub use gateway_types::{
     ArgumentNames, BoxFuture, CallMetrics, ClientTiming, Completion, CompletionOptions,
     CompletionResult, Delta, Error, ErrorCode, ErrorFact, InferenceBroker, LlamaTimings, Message,
-    ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelInvocation, ModelRole, ModelSet,
-    OfflineBroker, PieceSink, RawExchange, ReplyOrigin, Role, Round, RoundId, SourceLoc,
+    ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelInvocation, ModelKind, ModelRole,
+    ModelSet, OfflineBroker, PieceSink, RawExchange, ReplyOrigin, Role, Round, RoundId, SourceLoc,
     Temperature, ThinkingMode, ToolArguments, ToolCall, ToolSchema, Usage, VllmMetrics,
     build_request_body, coordinates, escape_controls, is_alias, make_classify_http_failure_error,
     make_classify_stream_error, make_completion_error, make_context_overflow_error,

@@ -161,6 +161,45 @@ impl core::marker::Unpin for gateway_types::ErrorFact
 impl core::marker::UnsafeUnpin for gateway_types::ErrorFact
 impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ErrorFact
 impl core::panic::unwind_safe::UnwindSafe for gateway_types::ErrorFact
+pub enum gateway_types::ModelKind
+pub gateway_types::ModelKind::Chat
+pub gateway_types::ModelKind::Classifier
+pub gateway_types::ModelKind::Embedding
+pub gateway_types::ModelKind::Image
+pub gateway_types::ModelKind::Speech
+pub gateway_types::ModelKind::Transcription
+pub gateway_types::ModelKind::Video
+impl gateway_types::ModelKind
+pub const gateway_types::ModelKind::ALL: [gateway_types::ModelKind; 7]
+pub const fn gateway_types::ModelKind::as_str(self) -> &'static str
+impl core::clone::Clone for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::clone(&self) -> gateway_types::ModelKind
+impl core::cmp::Eq for gateway_types::ModelKind
+impl core::cmp::Ord for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::cmp(&self, &gateway_types::ModelKind) -> core::cmp::Ordering
+impl core::cmp::PartialEq for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::eq(&self, &gateway_types::ModelKind) -> bool
+impl core::cmp::PartialOrd for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::partial_cmp(&self, &gateway_types::ModelKind) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for gateway_types::ModelKind
+impl core::marker::StructuralPartialEq for gateway_types::ModelKind
+impl serde_core::ser::Serialize for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for gateway_types::ModelKind
+pub fn gateway_types::ModelKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for gateway_types::ModelKind
+impl core::marker::Send for gateway_types::ModelKind
+impl core::marker::Sync for gateway_types::ModelKind
+impl core::marker::Unpin for gateway_types::ModelKind
+impl core::marker::UnsafeUnpin for gateway_types::ModelKind
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ModelKind
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ModelKind
 pub enum gateway_types::ModelRole
 pub gateway_types::ModelRole::Creative
 pub gateway_types::ModelRole::Default
@@ -523,11 +562,13 @@ pub fn gateway_types::ModelBinding::context(&self) -> core::option::Option<core:
 pub fn gateway_types::ModelBinding::description(&self) -> &str
 pub fn gateway_types::ModelBinding::id(&self) -> &gateway_types::ModelId
 pub fn gateway_types::ModelBinding::invocation(&self) -> &gateway_types::ModelInvocation
+pub fn gateway_types::ModelBinding::max_output(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn gateway_types::ModelBinding::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, gateway_types::ModelId, gateway_types::ModelInvocation, impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>) -> Self
 pub fn gateway_types::ModelBinding::provider(&self) -> core::option::Option<&str>
 pub fn gateway_types::ModelBinding::render_info(&self) -> gateway_types::ModelInfo
 pub fn gateway_types::ModelBinding::with_catalog_info(self, gateway_types::ModelInfo) -> Self
 pub fn gateway_types::ModelBinding::with_invocation(self, gateway_types::ModelInvocation) -> Self
+pub fn gateway_types::ModelBinding::with_max_output(self, impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>) -> Self
 pub fn gateway_types::ModelBinding::with_provider(self, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::clone::Clone for gateway_types::ModelBinding
 pub fn gateway_types::ModelBinding::clone(&self) -> gateway_types::ModelBinding
@@ -597,19 +638,46 @@ impl core::marker::UnsafeUnpin for gateway_types::ModelId
 impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ModelId
 impl core::panic::unwind_safe::UnwindSafe for gateway_types::ModelId
 pub struct gateway_types::ModelInfo
+pub gateway_types::ModelInfo::adaptive_thinking: bool
 pub gateway_types::ModelInfo::context: core::option::Option<core::num::nonzero::NonZeroU32>
+pub gateway_types::ModelInfo::default_effort: core::option::Option<alloc::string::String>
+pub gateway_types::ModelInfo::default_temperature: core::option::Option<gateway_types::Temperature>
 pub gateway_types::ModelInfo::description: alloc::string::String
+pub gateway_types::ModelInfo::effort_levels: alloc::vec::Vec<alloc::string::String>
 pub gateway_types::ModelInfo::id: gateway_types::ModelId
+pub gateway_types::ModelInfo::images: bool
+pub gateway_types::ModelInfo::kind: core::option::Option<gateway_types::ModelKind>
+pub gateway_types::ModelInfo::max_output: core::option::Option<core::num::nonzero::NonZeroU32>
+pub gateway_types::ModelInfo::parallel_tool_calls: bool
 pub gateway_types::ModelInfo::provider: core::option::Option<alloc::string::String>
 pub gateway_types::ModelInfo::thinking: core::option::Option<gateway_types::ThinkingMode>
+pub gateway_types::ModelInfo::voices: alloc::vec::Vec<alloc::string::String>
 impl gateway_types::ModelInfo
+pub fn gateway_types::ModelInfo::adaptive_thinking(&self) -> bool
 pub fn gateway_types::ModelInfo::context(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
+pub fn gateway_types::ModelInfo::default_effort(&self) -> core::option::Option<&str>
+pub fn gateway_types::ModelInfo::default_temperature(&self) -> core::option::Option<gateway_types::Temperature>
 pub fn gateway_types::ModelInfo::description(&self) -> &str
+pub fn gateway_types::ModelInfo::effort_levels(&self) -> &[alloc::string::String]
 pub fn gateway_types::ModelInfo::id(&self) -> &gateway_types::ModelId
+pub fn gateway_types::ModelInfo::images(&self) -> bool
+pub fn gateway_types::ModelInfo::kind(&self) -> core::option::Option<gateway_types::ModelKind>
+pub fn gateway_types::ModelInfo::max_output(&self) -> core::option::Option<core::num::nonzero::NonZeroU32>
 pub fn gateway_types::ModelInfo::new(gateway_types::ModelId, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>, impl core::convert::Into<core::option::Option<gateway_types::ThinkingMode>>) -> gateway_types::ModelInfo
+pub fn gateway_types::ModelInfo::parallel_tool_calls(&self) -> bool
 pub fn gateway_types::ModelInfo::provider(&self) -> core::option::Option<&str>
 pub fn gateway_types::ModelInfo::thinking(&self) -> core::option::Option<gateway_types::ThinkingMode>
+pub fn gateway_types::ModelInfo::voices(&self) -> &[alloc::string::String]
+pub fn gateway_types::ModelInfo::with_adaptive_thinking(self, bool) -> Self
+pub fn gateway_types::ModelInfo::with_default_effort(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn gateway_types::ModelInfo::with_default_temperature(self, impl core::convert::Into<core::option::Option<gateway_types::Temperature>>) -> Self
+pub fn gateway_types::ModelInfo::with_effort_levels(self, alloc::vec::Vec<alloc::string::String>) -> Self
+pub fn gateway_types::ModelInfo::with_images(self, bool) -> Self
+pub fn gateway_types::ModelInfo::with_kind(self, impl core::convert::Into<core::option::Option<gateway_types::ModelKind>>) -> Self
+pub fn gateway_types::ModelInfo::with_max_output(self, impl core::convert::Into<core::option::Option<core::num::nonzero::NonZeroU32>>) -> Self
+pub fn gateway_types::ModelInfo::with_parallel_tool_calls(self, bool) -> Self
 pub fn gateway_types::ModelInfo::with_provider(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn gateway_types::ModelInfo::with_voices(self, alloc::vec::Vec<alloc::string::String>) -> Self
 impl core::clone::Clone for gateway_types::ModelInfo
 pub fn gateway_types::ModelInfo::clone(&self) -> gateway_types::ModelInfo
 impl core::cmp::Eq for gateway_types::ModelInfo

@@ -5,12 +5,14 @@
 //! caller may name, with no transport, binding, or invocation machinery.
 
 use std::collections::HashSet;
+use std::fmt;
 use std::num::NonZeroU32;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, ErrorCode, ErrorFact};
+use crate::request::Temperature;
 
 /// The error for an invalid id, or for a catalog that repeats one: an
 /// [`InvalidValue`](ErrorCode::InvalidValue) whose message says what was
@@ -117,6 +119,59 @@ pub enum ThinkingMode {
     Switchable,
 }
 
+/// The workload a catalogued model serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelKind {
+    /// Chat completions (`POST /v1/chat/completions`).
+    Chat,
+    /// Text embeddings (`POST /v1/embeddings`).
+    Embedding,
+    /// Classification or reranking.
+    Classifier,
+    /// Speech synthesis (`POST /v1/audio/speech`).
+    Speech,
+    /// Speech-to-text transcription (`POST /v1/audio/transcriptions`).
+    Transcription,
+    /// Image generation.
+    Image,
+    /// Video generation.
+    Video,
+}
+
+impl ModelKind {
+    /// Every model kind, in declaration order.
+    pub const ALL: [ModelKind; 7] = [
+        ModelKind::Chat,
+        ModelKind::Embedding,
+        ModelKind::Classifier,
+        ModelKind::Speech,
+        ModelKind::Transcription,
+        ModelKind::Image,
+        ModelKind::Video,
+    ];
+
+    /// Returns the lowercase wire name for this workload kind.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ModelKind::Chat => "chat",
+            ModelKind::Embedding => "embedding",
+            ModelKind::Classifier => "classifier",
+            ModelKind::Speech => "speech",
+            ModelKind::Transcription => "transcription",
+            ModelKind::Image => "image",
+            ModelKind::Video => "video",
+        }
+    }
+}
+
+impl fmt::Display for ModelKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// One of the five fixed model tiers a prompt can ask for.
 ///
 /// Each role is a tier the caller maps to a model. A role with no model of its
@@ -162,12 +217,15 @@ impl ModelRole {
 
 /// Describes one catalogued model.
 ///
-/// It holds the model's identity, description, context window, thinking
-/// mode, and the provider id the catalog names, if any.
+/// It holds the model's identity, workload kind, description, context
+/// window, thinking mode, provider id, and the capability metadata the
+/// catalog advertises.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelInfo {
     /// The model's stable identity.
     pub id: ModelId,
+    /// The workload the model serves, when the server reports one.
+    pub kind: Option<ModelKind>,
     /// Prose describing the model.
     pub description: String,
     /// The model's context window in tokens, when the server reports one.
@@ -176,10 +234,29 @@ pub struct ModelInfo {
     pub thinking: Option<ThinkingMode>,
     /// The provider id the catalog names for the model, when present.
     pub provider: Option<String>,
+    /// The maximum output tokens the model can emit per completion, when
+    /// the server reports one.
+    pub max_output: Option<NonZeroU32>,
+    /// The sampling temperature applied when a request omits one, when the
+    /// server reports one.
+    pub default_temperature: Option<Temperature>,
+    /// Whether the model accepts image inputs.
+    pub images: bool,
+    /// Whether the model can emit parallel tool calls.
+    pub parallel_tool_calls: bool,
+    /// The reasoning-effort levels the model accepts.
+    pub effort_levels: Vec<String>,
+    /// The effort level applied when a request omits one, when present.
+    pub default_effort: Option<String>,
+    /// Whether the model adaptively chooses how much to think per request.
+    pub adaptive_thinking: bool,
+    /// The voices the model offers for speech synthesis.
+    pub voices: Vec<String>,
 }
 
 impl ModelInfo {
-    /// Builds a `ModelInfo` from its identity and catalog fields.
+    /// Builds a `ModelInfo` from its identity and core catalog fields, with
+    /// optional capability fields set to their defaults.
     #[must_use]
     pub fn new(
         id: ModelId,
@@ -189,11 +266,27 @@ impl ModelInfo {
     ) -> ModelInfo {
         ModelInfo {
             id,
+            kind: None,
             description: description.into(),
             context: context.into(),
             thinking: thinking.into(),
             provider: None,
+            max_output: None,
+            default_temperature: None,
+            images: false,
+            parallel_tool_calls: false,
+            effort_levels: Vec::new(),
+            default_effort: None,
+            adaptive_thinking: false,
+            voices: Vec::new(),
         }
+    }
+
+    /// Sets the workload kind the catalog names for this model.
+    #[must_use]
+    pub fn with_kind(mut self, kind: impl Into<Option<ModelKind>>) -> Self {
+        self.kind = kind.into();
+        self
     }
 
     /// Sets the provider id the catalog names for this model.
@@ -203,10 +296,75 @@ impl ModelInfo {
         self
     }
 
+    /// Sets the maximum output tokens the model can emit per completion.
+    #[must_use]
+    pub fn with_max_output(mut self, max_output: impl Into<Option<NonZeroU32>>) -> Self {
+        self.max_output = max_output.into();
+        self
+    }
+
+    /// Sets the default sampling temperature advertised for this model.
+    #[must_use]
+    pub fn with_default_temperature(
+        mut self,
+        default_temperature: impl Into<Option<Temperature>>,
+    ) -> Self {
+        self.default_temperature = default_temperature.into();
+        self
+    }
+
+    /// Sets whether the model accepts image inputs.
+    #[must_use]
+    pub fn with_images(mut self, images: bool) -> Self {
+        self.images = images;
+        self
+    }
+
+    /// Sets whether the model can emit parallel tool calls.
+    #[must_use]
+    pub fn with_parallel_tool_calls(mut self, parallel_tool_calls: bool) -> Self {
+        self.parallel_tool_calls = parallel_tool_calls;
+        self
+    }
+
+    /// Sets the reasoning-effort levels the model accepts.
+    #[must_use]
+    pub fn with_effort_levels(mut self, effort_levels: Vec<String>) -> Self {
+        self.effort_levels = effort_levels;
+        self
+    }
+
+    /// Sets the default reasoning-effort level advertised for this model.
+    #[must_use]
+    pub fn with_default_effort(mut self, default_effort: impl Into<String>) -> Self {
+        self.default_effort = Some(default_effort.into());
+        self
+    }
+
+    /// Sets whether the model adaptively chooses how much to think per request.
+    #[must_use]
+    pub fn with_adaptive_thinking(mut self, adaptive_thinking: bool) -> Self {
+        self.adaptive_thinking = adaptive_thinking;
+        self
+    }
+
+    /// Sets the voices the model offers for speech synthesis.
+    #[must_use]
+    pub fn with_voices(mut self, voices: Vec<String>) -> Self {
+        self.voices = voices;
+        self
+    }
+
     /// Returns the stable identity.
     #[must_use]
     pub fn id(&self) -> &ModelId {
         &self.id
+    }
+
+    /// Returns the workload kind, when the catalog names one.
+    #[must_use]
+    pub fn kind(&self) -> Option<ModelKind> {
+        self.kind
     }
 
     /// Returns the prose that describes the model.
@@ -231,6 +389,55 @@ impl ModelInfo {
     #[must_use]
     pub fn provider(&self) -> Option<&str> {
         self.provider.as_deref()
+    }
+
+    /// Returns the maximum output tokens per completion, when known.
+    #[must_use]
+    pub fn max_output(&self) -> Option<NonZeroU32> {
+        self.max_output
+    }
+
+    /// Returns the default sampling temperature, when known.
+    #[must_use]
+    pub fn default_temperature(&self) -> Option<Temperature> {
+        self.default_temperature
+    }
+
+    /// Returns whether the model accepts image inputs.
+    #[must_use]
+    pub fn images(&self) -> bool {
+        self.images
+    }
+
+    /// Returns whether the model can emit parallel tool calls.
+    #[must_use]
+    pub fn parallel_tool_calls(&self) -> bool {
+        self.parallel_tool_calls
+    }
+
+    /// Returns the reasoning-effort levels the model accepts.
+    #[must_use]
+    pub fn effort_levels(&self) -> &[String] {
+        &self.effort_levels
+    }
+
+    /// Returns the default reasoning-effort level, when known.
+    #[must_use]
+    pub fn default_effort(&self) -> Option<&str> {
+        self.default_effort.as_deref()
+    }
+
+    /// Returns whether the model adaptively chooses how much to think per
+    /// request.
+    #[must_use]
+    pub fn adaptive_thinking(&self) -> bool {
+        self.adaptive_thinking
+    }
+
+    /// Returns the voices the model offers for speech synthesis.
+    #[must_use]
+    pub fn voices(&self) -> &[String] {
+        &self.voices
     }
 }
 
@@ -356,17 +563,37 @@ mod tests {
     #[test]
     fn a_model_info_keeps_its_context_window_and_thinking_mode() {
         let context = NonZeroU32::new(131_072).expect("test context window is non-zero");
+        let max_output = NonZeroU32::new(16_384).expect("test max output is non-zero");
+        let temp = Temperature::new(0.7).expect("test temperature is valid");
         let model = ModelInfo::new(
             ModelId::gateway("analyst").expect("test model alias is valid"),
             "A careful analysis model",
             context,
             ThinkingMode::Switchable,
         )
-        .with_provider("acme");
+        .with_kind(ModelKind::Chat)
+        .with_provider("acme")
+        .with_max_output(max_output)
+        .with_default_temperature(temp)
+        .with_images(true)
+        .with_parallel_tool_calls(true)
+        .with_effort_levels(vec!["low".to_owned(), "high".to_owned()])
+        .with_default_effort("low")
+        .with_adaptive_thinking(true)
+        .with_voices(vec!["alloy".to_owned()]);
+        assert_eq!(model.kind(), Some(ModelKind::Chat));
         assert_eq!(model.description(), "A careful analysis model");
         assert_eq!(model.context(), Some(context));
         assert_eq!(model.thinking(), Some(ThinkingMode::Switchable));
         assert_eq!(model.provider(), Some("acme"));
+        assert_eq!(model.max_output(), Some(max_output));
+        assert_eq!(model.default_temperature(), Some(temp));
+        assert!(model.images());
+        assert!(model.parallel_tool_calls());
+        assert_eq!(model.effort_levels(), ["low", "high"]);
+        assert_eq!(model.default_effort(), Some("low"));
+        assert!(model.adaptive_thinking());
+        assert_eq!(model.voices(), ["alloy"]);
 
         let unannotated = ModelInfo::new(
             ModelId::gateway("stock").expect("test model alias is valid"),
@@ -374,9 +601,41 @@ mod tests {
             None,
             None,
         );
+        assert_eq!(unannotated.kind(), None);
         assert_eq!(unannotated.context(), None);
         assert_eq!(unannotated.thinking(), None);
         assert_eq!(unannotated.provider(), None);
+        assert_eq!(unannotated.max_output(), None);
+        assert_eq!(unannotated.default_temperature(), None);
+        assert!(!unannotated.images());
+        assert!(!unannotated.parallel_tool_calls());
+        assert!(unannotated.effort_levels().is_empty());
+        assert_eq!(unannotated.default_effort(), None);
+        assert!(!unannotated.adaptive_thinking());
+        assert!(unannotated.voices().is_empty());
+    }
+
+    #[test]
+    fn model_kind_all_lists_every_variant_and_round_trips_through_serde() {
+        assert_eq!(
+            ModelKind::ALL,
+            [
+                ModelKind::Chat,
+                ModelKind::Embedding,
+                ModelKind::Classifier,
+                ModelKind::Speech,
+                ModelKind::Transcription,
+                ModelKind::Image,
+                ModelKind::Video,
+            ]
+        );
+        for kind in ModelKind::ALL {
+            let wire = serde_json::to_string(&kind).expect("model kind serializes");
+            assert_eq!(wire, format!("\"{}\"", kind.as_str()));
+            assert_eq!(kind.to_string(), kind.as_str());
+            let back: ModelKind = serde_json::from_str(&wire).expect("model kind deserializes");
+            assert_eq!(back, kind);
+        }
     }
 
     #[test]
