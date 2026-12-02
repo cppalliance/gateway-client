@@ -8,16 +8,17 @@
 //! prose.
 //!
 //! [`ModelId`], [`ModelInfo`], [`ModelKind`], [`ModelCatalog`], [`ModelRole`],
-//! and [`ThinkingMode`] describe catalogued models. [`Message`], [`Role`],
-//! [`ToolSchema`], [`Temperature`], [`ModelInvocation`], [`CompletionOptions`],
-//! [`ModelBinding`], [`ModelSet`], and [`build_request_body`] shape
-//! chat-completions requests. [`Completion`], [`CompletionResult`],
-//! [`ToolCall`], [`ToolArguments`], [`ArgumentNames`], [`RawExchange`], and
-//! [`Delta`] represent decoded model replies. [`CallMetrics`], [`Usage`],
-//! [`LlamaTimings`], [`VllmMetrics`], and [`ClientTiming`] record per-call
-//! measurements. [`InferenceBroker`], [`OfflineBroker`], [`PieceSink`],
-//! [`Round`], [`RoundId`], [`ReplyOrigin`], and [`BoxFuture`] define the
-//! async inference seam.
+//! and [`ThinkingMode`] describe catalogued models. [`ToolInfo`] describes
+//! callable tools, prompt contracts, and function schemas. [`Message`],
+//! [`Role`], [`ToolSchema`], [`Temperature`], [`ModelInvocation`],
+//! [`CompletionOptions`], [`ModelBinding`], [`ModelSet`], and
+//! [`build_request_body`] shape chat-completions requests. [`Completion`],
+//! [`CompletionResult`], [`ToolCall`], [`ToolArguments`], [`ArgumentNames`],
+//! [`RawExchange`], and [`Delta`] represent decoded model replies.
+//! [`CallMetrics`], [`Usage`], [`LlamaTimings`], [`VllmMetrics`], and
+//! [`ClientTiming`] record per-call measurements. [`InferenceBroker`],
+//! [`OfflineBroker`], [`PieceSink`], [`Round`], [`RoundId`], [`ReplyOrigin`],
+//! and [`BoxFuture`] define the async inference seam.
 //!
 //! ## Invariants
 //!
@@ -37,6 +38,7 @@ mod error;
 mod metrics;
 mod reply;
 mod request;
+mod tool;
 
 pub use crate::broker::{
     BoxFuture, InferenceBroker, OfflineBroker, PieceSink, ReplyOrigin, Round, RoundId,
@@ -56,3 +58,4 @@ pub use crate::request::{
     CompletionOptions, Message, ModelBinding, ModelInvocation, ModelSet, Role, Temperature,
     ToolSchema, build_request_body, is_alias, validate_tool_schema,
 };
+pub use crate::tool::ToolInfo;
