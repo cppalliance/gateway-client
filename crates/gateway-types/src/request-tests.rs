@@ -280,6 +280,36 @@ fn build_request_body_uses_effective_wire_name_and_validates_tool_schemas() {
         error.facts.get(&ErrorFact::Reason),
         Some(&Value::from("non_object_schema"))
     );
+
+    let packed = Arc::new(ToolInfo::new("fetch", "Fetch.", json_object()).with_pack("web"));
+    let colliding = Arc::new(ToolInfo::new("web_fetch", "Other.", json_object()));
+    let error = build_request_body(
+        &[Message::user("hi")],
+        Some(&[Arc::clone(&packed), colliding]),
+        &CompletionOptions::new("m"),
+    )
+    .expect_err("duplicate effective wire name must fail");
+    assert_eq!(error.code, ErrorCode::ToolSchemaInvalid);
+    assert_eq!(
+        error.facts.get(&ErrorFact::Name),
+        Some(&Value::from("web_fetch"))
+    );
+    assert_eq!(
+        error.facts.get(&ErrorFact::Reason),
+        Some(&Value::from("duplicate_name"))
+    );
+
+    let disambiguated = Arc::new(
+        ToolInfo::new("web_fetch", "Other.", json_object()).with_wire_name("DirectWebFetch"),
+    );
+    let body = build_request_body(
+        &[Message::user("hi")],
+        Some(&[packed, disambiguated]),
+        &CompletionOptions::new("m"),
+    )
+    .expect("distinct explicit wire_name resolves collision");
+    assert_eq!(body["tools"][0]["function"]["name"], "web_fetch");
+    assert_eq!(body["tools"][1]["function"]["name"], "DirectWebFetch");
 }
 
 #[track_caller]

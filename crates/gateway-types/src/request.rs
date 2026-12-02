@@ -8,6 +8,7 @@
 //! definitions and [`CompletionOptions`], and returns the one JSON request
 //! body every streaming chat-completions transport sends.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::str::FromStr;
@@ -654,7 +655,8 @@ impl ModelSet {
 /// Returns an [`Error`] with code [`ErrorCode::InvalidValue`] when the
 /// messages do not write as JSON, or do not write as an array of objects that
 /// each have a string `role`, or [`ErrorCode::ToolSchemaInvalid`] when a tool
-/// in a non-empty `tools` slice fails [`validate_tool_schema`].
+/// in a non-empty `tools` slice fails [`validate_tool_schema`] or shares an
+/// effective wire name with an earlier tool.
 pub fn build_request_body<M: Serialize>(
     messages: &[M],
     tools: Option<&[Arc<ToolInfo>]>,
@@ -690,10 +692,18 @@ fn build_request_body_inner(
     });
     body["messages"] = messages;
     if let Some(tools) = tools.filter(|tools| !tools.is_empty()) {
+        let mut seen = HashSet::with_capacity(tools.len());
         let mut wrapped = Vec::with_capacity(tools.len());
         for tool in tools {
             let wire_name = tool.effective_wire_name();
             validate_tool_schema(&wire_name, &tool.input_schema)?;
+            if !seen.insert(wire_name.clone()) {
+                return Err(make_schema_error(
+                    "duplicate_name",
+                    format!("duplicate tool wire name {wire_name:?}"),
+                    &wire_name,
+                ));
+            }
             wrapped.push(json!({
                 "type": "function",
                 "function": {
