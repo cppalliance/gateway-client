@@ -914,6 +914,77 @@ impl core::marker::Unpin for gateway_types::ToolCall
 impl core::marker::UnsafeUnpin for gateway_types::ToolCall
 impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ToolCall
 impl core::panic::unwind_safe::UnwindSafe for gateway_types::ToolCall
+pub struct gateway_types::ToolInfo
+pub gateway_types::ToolInfo::changes_files: bool
+pub gateway_types::ToolInfo::describes_tools: bool
+pub gateway_types::ToolInfo::description: alloc::string::String
+pub gateway_types::ToolInfo::destructive_hint: core::option::Option<bool>
+pub gateway_types::ToolInfo::idempotent_hint: core::option::Option<bool>
+pub gateway_types::ToolInfo::input_schema: serde_json::value::Value
+pub gateway_types::ToolInfo::model_only_call: bool
+pub gateway_types::ToolInfo::name: alloc::string::String
+pub gateway_types::ToolInfo::open_world_hint: core::option::Option<bool>
+pub gateway_types::ToolInfo::output_schema: core::option::Option<serde_json::value::Value>
+pub gateway_types::ToolInfo::pack: core::option::Option<alloc::string::String>
+pub gateway_types::ToolInfo::read_only_hint: core::option::Option<bool>
+pub gateway_types::ToolInfo::structured_output: bool
+pub gateway_types::ToolInfo::survives_stop: bool
+pub gateway_types::ToolInfo::title: core::option::Option<alloc::string::String>
+pub gateway_types::ToolInfo::wire_name: core::option::Option<alloc::string::String>
+impl gateway_types::ToolInfo
+pub fn gateway_types::ToolInfo::changes_files(&self) -> bool
+pub fn gateway_types::ToolInfo::describes_tools(&self) -> bool
+pub fn gateway_types::ToolInfo::description(&self) -> &str
+pub fn gateway_types::ToolInfo::destructive_hint(&self) -> core::option::Option<bool>
+pub fn gateway_types::ToolInfo::effective_wire_name(&self) -> alloc::borrow::Cow<'_, str>
+pub fn gateway_types::ToolInfo::idempotent_hint(&self) -> core::option::Option<bool>
+pub fn gateway_types::ToolInfo::input_schema(&self) -> &serde_json::value::Value
+pub fn gateway_types::ToolInfo::model_only_call(&self) -> bool
+pub fn gateway_types::ToolInfo::name(&self) -> &str
+pub fn gateway_types::ToolInfo::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, serde_json::value::Value) -> gateway_types::ToolInfo
+pub fn gateway_types::ToolInfo::open_world_hint(&self) -> core::option::Option<bool>
+pub fn gateway_types::ToolInfo::output_schema(&self) -> core::option::Option<&serde_json::value::Value>
+pub fn gateway_types::ToolInfo::pack(&self) -> core::option::Option<&str>
+pub fn gateway_types::ToolInfo::qualified_name(&self) -> alloc::borrow::Cow<'_, str>
+pub fn gateway_types::ToolInfo::read_only_hint(&self) -> core::option::Option<bool>
+pub fn gateway_types::ToolInfo::structured_output(&self) -> bool
+pub fn gateway_types::ToolInfo::survives_stop(&self) -> bool
+pub fn gateway_types::ToolInfo::title(&self) -> core::option::Option<&str>
+pub fn gateway_types::ToolInfo::wire_name(&self) -> core::option::Option<&str>
+pub fn gateway_types::ToolInfo::with_changes_files(self, bool) -> Self
+pub fn gateway_types::ToolInfo::with_describes_tools(self, bool) -> Self
+pub fn gateway_types::ToolInfo::with_description(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn gateway_types::ToolInfo::with_destructive_hint(self, core::option::Option<bool>) -> Self
+pub fn gateway_types::ToolInfo::with_idempotent_hint(self, core::option::Option<bool>) -> Self
+pub fn gateway_types::ToolInfo::with_input_schema(self, serde_json::value::Value) -> Self
+pub fn gateway_types::ToolInfo::with_model_only_call(self, bool) -> Self
+pub fn gateway_types::ToolInfo::with_open_world_hint(self, core::option::Option<bool>) -> Self
+pub fn gateway_types::ToolInfo::with_output_schema(self, serde_json::value::Value) -> Self
+pub fn gateway_types::ToolInfo::with_pack(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn gateway_types::ToolInfo::with_read_only_hint(self, core::option::Option<bool>) -> Self
+pub fn gateway_types::ToolInfo::with_structured_output(self, bool) -> Self
+pub fn gateway_types::ToolInfo::with_survives_stop(self, bool) -> Self
+pub fn gateway_types::ToolInfo::with_title(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn gateway_types::ToolInfo::with_wire_name(self, impl core::convert::Into<alloc::string::String>) -> Self
+impl core::clone::Clone for gateway_types::ToolInfo
+pub fn gateway_types::ToolInfo::clone(&self) -> gateway_types::ToolInfo
+impl core::cmp::Eq for gateway_types::ToolInfo
+impl core::cmp::PartialEq for gateway_types::ToolInfo
+pub fn gateway_types::ToolInfo::eq(&self, &gateway_types::ToolInfo) -> bool
+impl core::fmt::Debug for gateway_types::ToolInfo
+pub fn gateway_types::ToolInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for gateway_types::ToolInfo
+impl serde_core::ser::Serialize for gateway_types::ToolInfo
+pub fn gateway_types::ToolInfo::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for gateway_types::ToolInfo
+pub fn gateway_types::ToolInfo::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for gateway_types::ToolInfo
+impl core::marker::Send for gateway_types::ToolInfo
+impl core::marker::Sync for gateway_types::ToolInfo
+impl core::marker::Unpin for gateway_types::ToolInfo
+impl core::marker::UnsafeUnpin for gateway_types::ToolInfo
+impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ToolInfo
+impl core::panic::unwind_safe::UnwindSafe for gateway_types::ToolInfo
 pub struct gateway_types::ToolSchema
 pub gateway_types::ToolSchema::description: alloc::string::String
 pub gateway_types::ToolSchema::name: alloc::string::String

@@ -33,6 +33,7 @@ pub use gateway_client::Temperature
 pub use gateway_client::ThinkingMode
 pub use gateway_client::ToolArguments
 pub use gateway_client::ToolCall
+pub use gateway_client::ToolInfo
 pub use gateway_client::ToolSchema
 pub use gateway_client::Usage
 pub use gateway_client::VllmMetrics
