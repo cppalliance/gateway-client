@@ -1,4 +1,4 @@
-//! Tests for messages, tool schemas, model bindings, and request-body
+//! Tests for messages, tool validation, model bindings, and request-body
 //! construction.
 
 use std::num::NonZeroU32;
@@ -222,19 +222,9 @@ fn is_alias_follows_the_alias_grammar() {
 }
 
 #[test]
-fn a_tool_schema_reads_back_its_name_description_and_parameters() {
-    let schema =
-        ToolSchema::new("web_search", "Search the web.", json_object()).expect("a valid schema");
-    assert_eq!(schema.name(), "web_search");
-    assert_eq!(schema.description(), "Search the web.");
-    assert_eq!(schema.parameters(), &json_object());
-}
-
-#[test]
-fn tool_schema_new_validates_wire_name_and_object_schema() {
+fn validate_tool_schema_checks_wire_name_and_object_schema() {
     for name in ["a", "Web", "web_search-1", &format!("a{}", "z".repeat(63))] {
-        let schema = ToolSchema::new(name, "desc", json_object()).expect("a valid schema");
-        assert_eq!(schema.name, name);
+        validate_tool_schema(name, &json_object()).expect("a valid schema");
     }
     for name in [
         "",
@@ -244,15 +234,57 @@ fn tool_schema_new_validates_wire_name_and_object_schema() {
         "bad name",
         &format!("a{}", "z".repeat(64)),
     ] {
-        assert_schema_refused(name, json_object(), "invalid_name");
+        assert_schema_refused(name, &json_object(), "invalid_name");
     }
-    assert_schema_refused("ok", json!([1, 2, 3]), "non_object_schema");
-    assert_schema_refused("ok", json!("scalar"), "non_object_schema");
+    assert_schema_refused("ok", &json!([1, 2, 3]), "non_object_schema");
+    assert_schema_refused("ok", &json!("scalar"), "non_object_schema");
+}
+
+#[test]
+fn build_request_body_uses_effective_wire_name_and_validates_tool_schemas() {
+    let custom = Arc::new(
+        ToolInfo::new("fetch", "Fetch a URL.", json_object())
+            .with_pack("web")
+            .with_wire_name("WebFetch"),
+    );
+    let body = build_request_body(
+        &[Message::user("hi")],
+        Some(&[custom]),
+        &CompletionOptions::new("m"),
+    )
+    .expect("valid explicit wire name builds");
+    assert_eq!(body["tools"][0]["function"]["name"], "WebFetch");
+
+    let bad_name = Arc::new(ToolInfo::new("1search", "d", json_object()));
+    let error = build_request_body(
+        &[Message::user("hi")],
+        Some(&[bad_name]),
+        &CompletionOptions::new("m"),
+    )
+    .expect_err("invalid effective wire name must fail");
+    assert_eq!(error.code, ErrorCode::ToolSchemaInvalid);
+    assert_eq!(
+        error.facts.get(&ErrorFact::Reason),
+        Some(&Value::from("invalid_name"))
+    );
+
+    let bad_schema = Arc::new(ToolInfo::new("search", "d", json!("scalar")));
+    let error = build_request_body(
+        &[Message::user("hi")],
+        Some(&[bad_schema]),
+        &CompletionOptions::new("m"),
+    )
+    .expect_err("non-object input_schema must fail");
+    assert_eq!(error.code, ErrorCode::ToolSchemaInvalid);
+    assert_eq!(
+        error.facts.get(&ErrorFact::Reason),
+        Some(&Value::from("non_object_schema"))
+    );
 }
 
 #[track_caller]
-fn assert_schema_refused(name: &str, parameters: Value, reason: &str) {
-    let error = ToolSchema::new(name, "d", parameters).expect_err("the schema must be refused");
+fn assert_schema_refused(name: &str, parameters: &Value, reason: &str) {
+    let error = validate_tool_schema(name, parameters).expect_err("the schema must be refused");
     assert_eq!(error.code, ErrorCode::ToolSchemaInvalid, "{name:?}");
     assert_eq!(
         error.facts.get(&ErrorFact::Name),
@@ -601,7 +633,7 @@ fn a_model_set_grows_by_push_and_finds_a_binding_by_alias() {
 /// What a second round sends, after one tool round.
 struct RoundFixture {
     messages: Vec<Value>,
-    tools: Vec<ToolSchema>,
+    tools: Vec<Arc<ToolInfo>>,
     options: CompletionOptions,
 }
 
@@ -629,8 +661,7 @@ fn tool_round(offered: &[Offered]) -> RoundFixture {
     let tools = offered
         .iter()
         .map(|(name, description, schema)| {
-            ToolSchema::new(format!("example_test_{name}"), *description, schema.clone())
-                .expect("fixture tool schema is valid")
+            Arc::new(ToolInfo::new(*name, *description, schema.clone()).with_pack("example_test"))
         })
         .collect();
     RoundFixture {

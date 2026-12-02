@@ -10,10 +10,9 @@
 //! [`ModelId`], [`ModelInfo`], [`ModelKind`], [`ModelCatalog`], [`ModelRole`],
 //! and [`ThinkingMode`] describe catalogued models. [`ToolInfo`] describes
 //! callable tools, prompt contracts, and function schemas. [`Message`],
-//! [`Role`], [`ToolSchema`], [`Temperature`], [`ModelInvocation`],
-//! [`CompletionOptions`], [`ModelBinding`], [`ModelSet`], and
-//! [`build_request_body`] shape chat-completions requests. [`Completion`],
-//! [`CompletionResult`], [`ToolCall`], [`ToolArguments`], [`ArgumentNames`],
+//! [`Role`], [`Temperature`], [`ModelInvocation`], [`CompletionOptions`],
+//! [`ModelBinding`], [`ModelSet`], and [`build_request_body`] shape
+//! chat-completions requests. [`Completion`], [`CompletionResult`], [`ToolCall`], [`ToolArguments`], [`ArgumentNames`],
 //! [`RawExchange`], and [`Delta`] represent decoded model replies.
 //! [`CallMetrics`], [`Usage`], [`LlamaTimings`], [`VllmMetrics`], and
 //! [`ClientTiming`] record per-call measurements. [`InferenceBroker`],
@@ -56,6 +55,6 @@ pub use crate::reply::{
 };
 pub use crate::request::{
     CompletionOptions, Message, ModelBinding, ModelInvocation, ModelSet, Role, Temperature,
-    ToolSchema, build_request_body, is_alias, validate_tool_schema,
+    build_request_body, is_alias, validate_tool_schema,
 };
 pub use crate::tool::ToolInfo;

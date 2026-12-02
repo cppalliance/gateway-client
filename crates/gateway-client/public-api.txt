@@ -34,7 +34,6 @@ pub use gateway_client::ThinkingMode
 pub use gateway_client::ToolArguments
 pub use gateway_client::ToolCall
 pub use gateway_client::ToolInfo
-pub use gateway_client::ToolSchema
 pub use gateway_client::Usage
 pub use gateway_client::VllmMetrics
 pub use gateway_client::build_request_body
@@ -76,7 +75,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for gateway_client::Gateway
 impl core::panic::unwind_safe::UnwindSafe for gateway_client::Gateway
 pub struct gateway_client::GatewayClient
 impl gateway_client::GatewayClient
-pub async fn gateway_client::GatewayClient::complete<M: serde_core::ser::Serialize + core::marker::Sync>(&self, &[M], core::option::Option<&[gateway_types::request::ToolSchema]>, &gateway_types::request::CompletionOptions, impl core::ops::function::Fn(gateway_types::reply::Delta)) -> core::result::Result<gateway_types::reply::Completion, gateway_types::error::Error>
+pub async fn gateway_client::GatewayClient::complete<M: serde_core::ser::Serialize + core::marker::Sync>(&self, &[M], core::option::Option<&[alloc::sync::Arc<gateway_types::tool::ToolInfo>]>, &gateway_types::request::CompletionOptions, impl core::ops::function::Fn(gateway_types::reply::Delta)) -> core::result::Result<gateway_types::reply::Completion, gateway_types::error::Error>
 pub fn gateway_client::GatewayClient::disabled() -> gateway_client::GatewayClient
 pub async fn gateway_client::GatewayClient::fetch_models(&self) -> core::result::Result<alloc::vec::Vec<gateway_types::catalog::ModelInfo>, gateway_types::error::Error>
 pub fn gateway_client::GatewayClient::keyless(gateway_client::GatewayEndpoint) -> gateway_client::GatewayClient
@@ -87,7 +86,7 @@ pub fn gateway_client::GatewayClient::clone(&self) -> gateway_client::GatewayCli
 impl core::fmt::Debug for gateway_client::GatewayClient
 pub fn gateway_client::GatewayClient::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl gateway_types::broker::InferenceBroker for gateway_client::GatewayClient
-pub fn gateway_client::GatewayClient::chat(&self, gateway_types::request::ModelBinding, alloc::vec::Vec<gateway_types::request::Message>, alloc::vec::Vec<gateway_types::request::ToolSchema>, gateway_types::request::CompletionOptions, gateway_types::broker::Round, core::option::Option<gateway_types::broker::PieceSink>) -> gateway_types::broker::BoxFuture<'static, core::result::Result<alloc::boxed::Box<gateway_types::reply::Completion>, gateway_types::error::Error>>
+pub fn gateway_client::GatewayClient::chat(&self, gateway_types::request::ModelBinding, alloc::vec::Vec<gateway_types::request::Message>, alloc::vec::Vec<alloc::sync::Arc<gateway_types::tool::ToolInfo>>, gateway_types::request::CompletionOptions, gateway_types::broker::Round, core::option::Option<gateway_types::broker::PieceSink>) -> gateway_types::broker::BoxFuture<'static, core::result::Result<alloc::boxed::Box<gateway_types::reply::Completion>, gateway_types::error::Error>>
 pub fn gateway_client::GatewayClient::models(&self) -> gateway_types::broker::BoxFuture<'static, core::result::Result<gateway_types::catalog::ModelCatalog, gateway_types::error::Error>>
 pub fn gateway_client::GatewayClient::supports_streaming(&self) -> bool
 impl core::marker::Freeze for gateway_client::GatewayClient

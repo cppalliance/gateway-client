@@ -9,13 +9,13 @@
 
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gateway_types::{
     BoxFuture, Completion, CompletionOptions, Delta, Error, ErrorCode, InferenceBroker, Message,
     ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelKind, PieceSink, Round, Temperature,
-    ThinkingMode, ToolSchema, build_request_body, escape_controls,
-    make_classify_http_failure_error,
+    ThinkingMode, ToolInfo, build_request_body, escape_controls, make_classify_http_failure_error,
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -416,6 +416,8 @@ impl GatewayClient {
     ///   or when the gateway answers 401 or 403.
     /// - `InvalidValue` when `messages` does not write as an array of
     ///   objects that each have a string `role`.
+    /// - `ToolSchemaInvalid` when a tool in a non-empty `tools` slice has an
+    ///   invalid effective wire name or a non-object `input_schema`.
     /// - `Timeout` when the request timeout elapses before the response
     ///   headers or the next body chunk arrive.
     /// - `Transport` on any other transport failure, such as a failed
@@ -434,7 +436,7 @@ impl GatewayClient {
     pub async fn complete<M: Serialize + Sync>(
         &self,
         messages: &[M],
-        tools: Option<&[ToolSchema]>,
+        tools: Option<&[Arc<ToolInfo>]>,
         options: &CompletionOptions,
         on_delta: impl Fn(Delta),
     ) -> Result<Completion, Error> {
@@ -516,7 +518,7 @@ impl InferenceBroker for GatewayClient {
         &self,
         _binding: ModelBinding,
         messages: Vec<Message>,
-        tools: Vec<ToolSchema>,
+        tools: Vec<Arc<ToolInfo>>,
         options: CompletionOptions,
         _round: Round,
         on_piece: Option<PieceSink>,

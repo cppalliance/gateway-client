@@ -1,22 +1,24 @@
 //! Chat-completions request vocabulary, model bindings, and request-body
-//! construction: [`Role`], [`Message`], [`ToolSchema`], [`Temperature`],
-//! [`ModelInvocation`], [`CompletionOptions`], [`ModelBinding`],
-//! [`ModelSet`], and [`build_request_body`].
+//! construction: [`Role`], [`Message`], [`Temperature`], [`ModelInvocation`],
+//! [`CompletionOptions`], [`ModelBinding`], [`ModelSet`], and
+//! [`build_request_body`].
 //!
 //! [`build_request_body`] takes any slice of items that `serde` writes as
-//! chat-completions message objects, together with optional [`ToolSchema`]
+//! chat-completions message objects, together with optional [`ToolInfo`]
 //! definitions and [`CompletionOptions`], and returns the one JSON request
 //! body every streaming chat-completions transport sends.
 
 use std::fmt;
 use std::num::NonZeroU32;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::catalog::{ModelId, ModelInfo, ThinkingMode};
 use crate::error::{Error, ErrorCode, ErrorFact};
+use crate::tool::ToolInfo;
 
 #[cfg(test)]
 #[path = "request-tests.rs"]
@@ -193,8 +195,7 @@ pub fn is_alias(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-/// Validates a tool's wire name and parameters schema without constructing
-/// or cloning a [`ToolSchema`].
+/// Validates a tool's wire name and input parameters schema.
 ///
 /// # Errors
 /// Returns [`ToolSchemaInvalid`](ErrorCode::ToolSchemaInvalid) with reason
@@ -229,64 +230,6 @@ fn make_schema_error(reason: &'static str, message: String, name: &str) -> Error
     error.facts.insert(ErrorFact::Name, Value::from(name));
     error.facts.insert(ErrorFact::Reason, Value::from(reason));
     error
-}
-
-/// A tool offered to the model: a name, a description, and a JSON Schema
-/// for the tool's parameters.
-///
-/// A request lists each schema as an `OpenAI` function tool:
-/// `{"type":"function","function":{"name":..,"description":..,"parameters":..}}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ToolSchema {
-    /// The tool's wire name.
-    pub name: String,
-    /// A one-sentence description shown to the model.
-    pub description: String,
-    /// The JSON Schema for the tool's parameters.
-    pub parameters: Value,
-}
-
-impl ToolSchema {
-    /// Builds a tool schema, validating the wire name and that the parameters
-    /// are a JSON object.
-    ///
-    /// # Errors
-    /// Returns a [`ToolSchemaInvalid`](ErrorCode::ToolSchemaInvalid) error
-    /// with the reason `invalid_name` when `name` does not match
-    /// `[A-Za-z][A-Za-z0-9_-]{0,63}`, and `non_object_schema` when
-    /// `parameters` is not a JSON object.
-    pub fn new(
-        name: impl Into<String>,
-        description: impl Into<String>,
-        parameters: Value,
-    ) -> Result<ToolSchema, Error> {
-        let name = name.into();
-        validate_tool_schema(&name, &parameters)?;
-        Ok(ToolSchema {
-            name,
-            description: description.into(),
-            parameters,
-        })
-    }
-
-    /// Returns the tool's name as sent to the model.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Returns the one-sentence description shown to the model.
-    #[must_use]
-    pub fn description(&self) -> &str {
-        &self.description
-    }
-
-    /// Returns the JSON Schema for the tool's parameters, always a JSON
-    /// object.
-    #[must_use]
-    pub fn parameters(&self) -> &Value {
-        &self.parameters
-    }
 }
 
 /// A validated sampling temperature: finite and within `[0.0, 2.0]`.
@@ -694,12 +637,14 @@ impl ModelSet {
 /// to send token usage in a final chunk with an empty `choices` list, so
 /// token counts still arrive when the reply streams as server-sent events.
 ///
-/// When `tools` is `Some` and holds at least one tool, the body sends each
-/// tool in its `tools` array as an `OpenAI` function tool. Each entry is an
-/// object with `type` set to `"function"` and a `function` object that holds
-/// the tool's `name`, `description`, and `parameters`. The body then also
-/// sets `tool_choice` to `"auto"`. When `tools` is `None` or an empty slice,
-/// the body omits both fields and the request is a plain chat completion.
+/// When `tools` is `Some` and holds at least one tool, the body validates each
+/// tool's [`ToolInfo::effective_wire_name`] and [`ToolInfo::input_schema`] via
+/// [`validate_tool_schema`] and sends each tool in its `tools` array as an
+/// `OpenAI` function tool. Each entry is an object with `type` set to
+/// `"function"` and a `function` object that holds the tool's effective wire
+/// `name`, `description`, and `parameters`. The body then also sets
+/// `tool_choice` to `"auto"`. When `tools` is `None` or an empty slice, the
+/// body omits both fields and the request is a plain chat completion.
 ///
 /// The optional settings in `options` extend the body only when set.
 /// `temperature` and `max_tokens` become fields of the same name. `thinking`
@@ -708,10 +653,11 @@ impl ModelSet {
 /// # Errors
 /// Returns an [`Error`] with code [`ErrorCode::InvalidValue`] when the
 /// messages do not write as JSON, or do not write as an array of objects that
-/// each have a string `role`.
+/// each have a string `role`, or [`ErrorCode::ToolSchemaInvalid`] when a tool
+/// in a non-empty `tools` slice fails [`validate_tool_schema`].
 pub fn build_request_body<M: Serialize>(
     messages: &[M],
-    tools: Option<&[ToolSchema]>,
+    tools: Option<&[Arc<ToolInfo>]>,
     options: &CompletionOptions,
 ) -> Result<Value, Error> {
     let messages = serde_json::to_value(messages).map_err(|error| {
@@ -722,7 +668,7 @@ pub fn build_request_body<M: Serialize>(
 
 fn build_request_body_inner(
     messages: Value,
-    tools: Option<&[ToolSchema]>,
+    tools: Option<&[Arc<ToolInfo>]>,
     options: &CompletionOptions,
 ) -> Result<Value, Error> {
     let Value::Array(items) = &messages else {
@@ -744,19 +690,19 @@ fn build_request_body_inner(
     });
     body["messages"] = messages;
     if let Some(tools) = tools.filter(|tools| !tools.is_empty()) {
-        let wrapped: Vec<Value> = tools
-            .iter()
-            .map(|tool| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": tool.name(),
-                        "description": tool.description(),
-                        "parameters": tool.parameters(),
-                    },
-                })
-            })
-            .collect();
+        let mut wrapped = Vec::with_capacity(tools.len());
+        for tool in tools {
+            let wire_name = tool.effective_wire_name();
+            validate_tool_schema(&wire_name, &tool.input_schema)?;
+            wrapped.push(json!({
+                "type": "function",
+                "function": {
+                    "name": wire_name,
+                    "description": &tool.description,
+                    "parameters": &tool.input_schema,
+                },
+            }));
+        }
         body["tools"] = Value::Array(wrapped);
         body["tool_choice"] = Value::String("auto".into());
     }

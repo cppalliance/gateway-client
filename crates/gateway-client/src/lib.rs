@@ -20,7 +20,7 @@
 //!
 //! A round takes its messages as any type that serde writes as a
 //! chat-completions message, so a caller with its own message type passes it
-//! as it is. [`Message`] is for a caller that has none. [`ToolSchema`] and
+//! as it is. [`Message`] is for a caller that has none. [`ToolInfo`] and
 //! [`CompletionOptions`] describe the tools and the request settings.
 //!
 //! ## Invariants
@@ -47,7 +47,7 @@ pub use gateway_types::{
     CompletionResult, Delta, Error, ErrorCode, ErrorFact, InferenceBroker, LlamaTimings, Message,
     ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelInvocation, ModelKind, ModelRole,
     ModelSet, OfflineBroker, PieceSink, RawExchange, ReplyOrigin, Role, Round, RoundId, SourceLoc,
-    Temperature, ThinkingMode, ToolArguments, ToolCall, ToolInfo, ToolSchema, Usage, VllmMetrics,
+    Temperature, ThinkingMode, ToolArguments, ToolCall, ToolInfo, Usage, VllmMetrics,
     build_request_body, coordinates, escape_controls, is_alias, make_classify_http_failure_error,
     make_classify_stream_error, make_completion_error, make_context_overflow_error,
     make_empty_reply_error, make_failure_error, make_invalid_parts_error, phrase, place,
