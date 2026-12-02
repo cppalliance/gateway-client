@@ -5,7 +5,9 @@
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
-use gateway_types::{Error, ErrorCode, InferenceBroker, ModelCatalog, ModelId, ThinkingMode};
+use gateway_types::{
+    Error, ErrorCode, InferenceBroker, ModelCatalog, ModelId, ModelKind, Temperature, ThinkingMode,
+};
 use serde_json::{Value, json};
 
 use super::*;
@@ -162,8 +164,23 @@ async fn fetch_model_catalog_keeps_a_body_read_failure_in_the_message() {
 #[tokio::test]
 async fn fetch_model_catalog_skips_entries_without_context_and_reads_optional_provider() {
     let catalog = fetch_model_catalog(&json!([
-        { "id": "chat-model", "object": "model", "kind": "chat",
-          "description": "a chat model", "context": 1_000_000, "thinking": "never", "provider": "xai" },
+        {
+            "id": "chat-model",
+            "object": "model",
+            "kind": "chat",
+            "description": "a chat model",
+            "context": 1_000_000,
+            "thinking": "switchable",
+            "provider": "xai",
+            "max_output": 64_000,
+            "default_temperature": 0.7,
+            "images": true,
+            "parallel_tool_calls": true,
+            "effort_levels": ["low", "high"],
+            "default_effort": "low",
+            "adaptive_thinking": true,
+            "voices": ["alloy"]
+        },
         { "id": "local-model", "object": "model", "kind": "chat",
           "description": "local", "context": 4096, "thinking": "never" },
         { "id": "whisper-base-en", "object": "model", "kind": "transcription" },
@@ -175,16 +192,40 @@ async fn fetch_model_catalog_skips_entries_without_context_and_reads_optional_pr
     let chat = catalog
         .get(&ModelId::gateway("chat-model").expect("valid id"))
         .expect("the inference model survives the filter");
+    assert_eq!(chat.kind(), Some(ModelKind::Chat));
     assert_eq!(
         chat.context(),
         Some(NonZeroU32::new(1_000_000).expect("non-zero"))
     );
-    assert_eq!(chat.thinking(), Some(ThinkingMode::Never));
+    assert_eq!(chat.thinking(), Some(ThinkingMode::Switchable));
     assert_eq!(chat.provider(), Some("xai"));
+    assert_eq!(
+        chat.max_output(),
+        Some(NonZeroU32::new(64_000).expect("non-zero"))
+    );
+    assert_eq!(
+        chat.default_temperature(),
+        Some(Temperature::new(0.7).expect("valid temperature"))
+    );
+    assert!(chat.images());
+    assert!(chat.parallel_tool_calls());
+    assert_eq!(chat.effort_levels(), ["low", "high"]);
+    assert_eq!(chat.default_effort(), Some("low"));
+    assert!(chat.adaptive_thinking());
+    assert_eq!(chat.voices(), ["alloy"]);
     let local = catalog
         .get(&ModelId::gateway("local-model").expect("valid id"))
         .expect("local model");
+    assert_eq!(local.kind(), Some(ModelKind::Chat));
     assert_eq!(local.provider(), None);
+    assert_eq!(local.max_output(), None);
+    assert_eq!(local.default_temperature(), None);
+    assert!(!local.images());
+    assert!(!local.parallel_tool_calls());
+    assert!(local.effort_levels().is_empty());
+    assert_eq!(local.default_effort(), None);
+    assert!(!local.adaptive_thinking());
+    assert!(local.voices().is_empty());
 
     let only_transcription = fetch_model_catalog(&json!([
         { "id": "whisper-base-en", "object": "model", "kind": "transcription" },
@@ -202,6 +243,16 @@ async fn fetch_model_catalog_rejects_malformed_entries_and_bounds_detail_outside
             "zero context",
             json!([{ "id": "broken", "object": "model", "kind": "chat", "description": "d", "context": 0, "thinking": "never" }]),
             "broken",
+        ),
+        (
+            "zero max_output",
+            json!([{ "id": "zero-out", "object": "model", "kind": "chat", "description": "d", "context": 4096, "thinking": "never", "max_output": 0 }]),
+            "zero-out",
+        ),
+        (
+            "invalid default_temperature",
+            json!([{ "id": "hot", "object": "model", "kind": "chat", "description": "d", "context": 4096, "thinking": "never", "default_temperature": 5.0 }]),
+            "hot",
         ),
         (
             "missing thinking",
@@ -251,10 +302,19 @@ fn catalog_from_entries_builds_a_large_catalog_in_linear_time() {
     let entries: Vec<ModelsListEntry> = (0..count)
         .map(|i| ModelsListEntry {
             id: format!("model-{i:06}"),
+            kind: Some(ModelKind::Chat),
             description: "d".to_owned(),
             context: Some(4096),
             thinking: Some(ThinkingMode::Never),
             provider: None,
+            max_output: None,
+            default_temperature: None,
+            images: false,
+            parallel_tool_calls: false,
+            effort_levels: Vec::new(),
+            default_effort: None,
+            adaptive_thinking: false,
+            voices: Vec::new(),
         })
         .collect();
     let started = Instant::now();

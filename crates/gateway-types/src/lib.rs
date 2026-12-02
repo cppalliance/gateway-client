@@ -7,8 +7,8 @@
 //! HTTP and stream failures without exposing raw provider text in model-facing
 //! prose.
 //!
-//! [`ModelId`], [`ModelInfo`], [`ModelCatalog`], [`ModelRole`], and
-//! [`ThinkingMode`] describe catalogued models. [`Message`], [`Role`],
+//! [`ModelId`], [`ModelInfo`], [`ModelKind`], [`ModelCatalog`], [`ModelRole`],
+//! and [`ThinkingMode`] describe catalogued models. [`Message`], [`Role`],
 //! [`ToolSchema`], [`Temperature`], [`ModelInvocation`], [`CompletionOptions`],
 //! [`ModelBinding`], [`ModelSet`], and [`build_request_body`] shape
 //! chat-completions requests. [`Completion`], [`CompletionResult`],
@@ -41,7 +41,7 @@ mod request;
 pub use crate::broker::{
     BoxFuture, InferenceBroker, OfflineBroker, PieceSink, ReplyOrigin, Round, RoundId,
 };
-pub use crate::catalog::{ModelCatalog, ModelId, ModelInfo, ModelRole, ThinkingMode};
+pub use crate::catalog::{ModelCatalog, ModelId, ModelInfo, ModelKind, ModelRole, ThinkingMode};
 pub use crate::error::{
     Error, ErrorCode, ErrorFact, SourceLoc, coordinates, escape_controls,
     make_classify_http_failure_error, make_classify_stream_error, make_completion_error,

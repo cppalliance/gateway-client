@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 
 use gateway_types::{
     BoxFuture, Completion, CompletionOptions, Delta, Error, ErrorCode, InferenceBroker, Message,
-    ModelBinding, ModelCatalog, ModelId, ModelInfo, PieceSink, Round, ThinkingMode, ToolSchema,
-    build_request_body, escape_controls, make_classify_http_failure_error,
+    ModelBinding, ModelCatalog, ModelId, ModelInfo, ModelKind, PieceSink, Round, Temperature,
+    ThinkingMode, ToolSchema, build_request_body, escape_controls,
+    make_classify_http_failure_error,
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -60,6 +61,8 @@ const MAX_ERROR_BODY_CHARS: usize = 2000;
 pub(crate) struct ModelsListEntry {
     pub(crate) id: String,
     #[serde(default)]
+    pub(crate) kind: Option<ModelKind>,
+    #[serde(default)]
     pub(crate) description: String,
     #[serde(default)]
     pub(crate) context: Option<u32>,
@@ -67,6 +70,22 @@ pub(crate) struct ModelsListEntry {
     pub(crate) thinking: Option<ThinkingMode>,
     #[serde(default)]
     pub(crate) provider: Option<String>,
+    #[serde(default)]
+    pub(crate) max_output: Option<u32>,
+    #[serde(default)]
+    pub(crate) default_temperature: Option<f64>,
+    #[serde(default)]
+    pub(crate) images: bool,
+    #[serde(default)]
+    pub(crate) parallel_tool_calls: bool,
+    #[serde(default)]
+    pub(crate) effort_levels: Vec<String>,
+    #[serde(default)]
+    pub(crate) default_effort: Option<String>,
+    #[serde(default)]
+    pub(crate) adaptive_thinking: bool,
+    #[serde(default)]
+    pub(crate) voices: Vec<String>,
 }
 
 /// Wire shape of gateway `GET /v1/models`.
@@ -107,6 +126,42 @@ fn malformed_detail(specific: &str, detail: &str) -> Error {
     Error::malformed(specific).with_detail(&escape_controls(detail, MAX_ERROR_BODY_CHARS))
 }
 
+/// Applies the optional catalog metadata fields from `entry` onto `info`,
+/// rejecting a zero `max_output` or an out-of-range `default_temperature`.
+fn apply_entry_metadata(mut info: ModelInfo, entry: ModelsListEntry) -> Result<ModelInfo, Error> {
+    let max_output = match entry.max_output {
+        None => None,
+        Some(raw) => Some(NonZeroU32::new(raw).ok_or_else(|| {
+            malformed_detail("a model declares a zero-token max_output", info.id().name())
+        })?),
+    };
+    let default_temperature = match entry.default_temperature {
+        None => None,
+        Some(raw) => Some(Temperature::new(raw).map_err(|_| {
+            malformed_detail(
+                "a model declares an invalid default_temperature",
+                info.id().name(),
+            )
+        })?),
+    };
+    info = info
+        .with_kind(entry.kind)
+        .with_max_output(max_output)
+        .with_default_temperature(default_temperature)
+        .with_images(entry.images)
+        .with_parallel_tool_calls(entry.parallel_tool_calls)
+        .with_effort_levels(entry.effort_levels)
+        .with_adaptive_thinking(entry.adaptive_thinking)
+        .with_voices(entry.voices);
+    if let Some(provider) = entry.provider {
+        info = info.with_provider(provider);
+    }
+    if let Some(default_effort) = entry.default_effort {
+        info = info.with_default_effort(default_effort);
+    }
+    Ok(info)
+}
+
 /// Builds the Engine's [`ModelCatalog`] from the entries the server returned.
 ///
 /// An entry with no context window is skipped, because it is not an inference
@@ -118,7 +173,7 @@ pub(crate) fn catalog_from_entries(entries: Vec<ModelsListEntry>) -> Result<Mode
         let Some(context) = entry.context else {
             continue;
         };
-        let id = ModelId::gateway(entry.id).map_err(|error| {
+        let id = ModelId::gateway(&entry.id).map_err(|error| {
             Error::malformed(format!("model catalog entry has an invalid id: {error}"))
         })?;
         let context = NonZeroU32::new(context).ok_or_else(|| {
@@ -130,11 +185,8 @@ pub(crate) fn catalog_from_entries(entries: Vec<ModelsListEntry>) -> Result<Mode
                 id.name(),
             )
         })?;
-        let info = ModelInfo::new(id, entry.description, context, thinking);
-        infos.push(match entry.provider {
-            Some(provider) => info.with_provider(provider),
-            None => info,
-        });
+        let info = ModelInfo::new(id, entry.description.clone(), context, thinking);
+        infos.push(apply_entry_metadata(info, entry)?);
     }
     ModelCatalog::new(infos).map_err(|error| {
         malformed_detail(
@@ -309,7 +361,7 @@ impl GatewayClient {
         let entries = self.fetch_raw_models().await?;
         let mut models = Vec::with_capacity(entries.len());
         for entry in entries {
-            let id = ModelId::gateway(entry.id).map_err(|error| {
+            let id = ModelId::gateway(&entry.id).map_err(|error| {
                 Error::malformed(format!("model catalog entry has an invalid id: {error}"))
             })?;
             let context = match entry.context {
@@ -318,11 +370,8 @@ impl GatewayClient {
                     malformed_detail("a model declares a zero-token context window", id.name())
                 })?),
             };
-            let info = ModelInfo::new(id, entry.description, context, entry.thinking);
-            models.push(match entry.provider {
-                Some(provider) => info.with_provider(provider),
-                None => info,
-            });
+            let info = ModelInfo::new(id, entry.description.clone(), context, entry.thinking);
+            models.push(apply_entry_metadata(info, entry)?);
         }
         Ok(models)
     }

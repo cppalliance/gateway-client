@@ -402,6 +402,9 @@ pub struct ModelBinding {
     id: ModelId,
     invocation: ModelInvocation,
     context: Option<NonZeroU32>,
+    /// The maximum output tokens per completion, when set without a catalog
+    /// record.
+    max_output: Option<NonZeroU32>,
     /// The model's provider id, when the catalog names one.
     provider: Option<String>,
     /// The catalog's description of the bound model, when the binding was
@@ -426,9 +429,18 @@ impl ModelBinding {
             id,
             invocation,
             context: context.into(),
+            max_output: None,
             provider: None,
             catalog: None,
         }
+    }
+
+    /// Sets the maximum output token limit for a binding built without
+    /// catalog info. A held catalog's `max_output` wins.
+    #[must_use]
+    pub fn with_max_output(mut self, max_output: impl Into<Option<NonZeroU32>>) -> Self {
+        self.max_output = max_output.into();
+        self
     }
 
     /// Sets the provider id for a binding built without catalog info. A held
@@ -484,6 +496,19 @@ impl ModelBinding {
         self.context
     }
 
+    /// Returns the maximum output tokens per completion, or `None` when
+    /// neither a held catalog nor the binding's own field names one.
+    ///
+    /// A held catalog's `max_output` wins, because the catalog is the record
+    /// the binding was filled from.
+    #[must_use]
+    pub fn max_output(&self) -> Option<NonZeroU32> {
+        self.catalog
+            .as_ref()
+            .and_then(ModelInfo::max_output)
+            .or(self.max_output)
+    }
+
     /// Returns the provider id, or `None` when neither a held catalog nor the
     /// binding's own field names one.
     ///
@@ -499,9 +524,9 @@ impl ModelBinding {
 
     /// Returns the model info a section entry's render receives for this
     /// binding: the catalog's, when the binding holds it, or else one built
-    /// from the binding's id, description, context window, and provider
-    /// that claims [`ThinkingMode::Never`], the claim that asks least of
-    /// the model.
+    /// from the binding's id, description, context window, max output, and
+    /// provider that claims [`ThinkingMode::Never`], the claim that asks
+    /// least of the model.
     #[must_use]
     pub fn render_info(&self) -> ModelInfo {
         if let Some(info) = &self.catalog {
@@ -512,7 +537,8 @@ impl ModelBinding {
             self.description.clone(),
             self.context,
             Some(ThinkingMode::Never),
-        );
+        )
+        .with_max_output(self.max_output);
         match self.provider() {
             Some(provider) => info.with_provider(provider.to_owned()),
             None => info,

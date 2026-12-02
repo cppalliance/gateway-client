@@ -941,3 +941,31 @@ fn messages_that_do_not_write_as_chat_messages_are_an_invalid_request() {
         error.prose
     );
 }
+
+#[test]
+fn model_binding_forwards_max_output_and_prefers_held_catalog() {
+    let direct_limit = window(4_096);
+    let catalog_limit = window(16_384);
+    let standalone = binding("fast")
+        .with_max_output(direct_limit)
+        .with_provider("local");
+    assert_eq!(standalone.max_output(), Some(direct_limit));
+    assert_eq!(standalone.render_info().max_output(), Some(direct_limit));
+    assert_eq!(standalone.render_info().provider(), Some("local"));
+
+    let catalog_info = ModelInfo::new(
+        gateway_id("fast"),
+        "catalog model",
+        window(32_768),
+        ThinkingMode::Switchable,
+    )
+    .with_max_output(catalog_limit)
+    .with_provider("cloud");
+    let with_catalog = standalone.with_catalog_info(catalog_info.clone());
+    assert_eq!(
+        with_catalog.max_output(),
+        Some(catalog_limit),
+        "held catalog max_output takes precedence over standalone field"
+    );
+    assert_eq!(with_catalog.render_info(), catalog_info);
+}
