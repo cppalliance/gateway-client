@@ -745,7 +745,7 @@ pub struct gateway_types::OfflineBroker
 impl core::fmt::Debug for gateway_types::OfflineBroker
 pub fn gateway_types::OfflineBroker::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl gateway_types::InferenceBroker for gateway_types::OfflineBroker
-pub fn gateway_types::OfflineBroker::chat(&self, gateway_types::ModelBinding, alloc::vec::Vec<gateway_types::Message>, alloc::vec::Vec<gateway_types::ToolSchema>, gateway_types::CompletionOptions, gateway_types::Round, core::option::Option<gateway_types::PieceSink>) -> gateway_types::BoxFuture<'static, core::result::Result<alloc::boxed::Box<gateway_types::Completion>, gateway_types::Error>>
+pub fn gateway_types::OfflineBroker::chat(&self, gateway_types::ModelBinding, alloc::vec::Vec<gateway_types::Message>, alloc::vec::Vec<alloc::sync::Arc<gateway_types::ToolInfo>>, gateway_types::CompletionOptions, gateway_types::Round, core::option::Option<gateway_types::PieceSink>) -> gateway_types::BoxFuture<'static, core::result::Result<alloc::boxed::Box<gateway_types::Completion>, gateway_types::Error>>
 pub fn gateway_types::OfflineBroker::models(&self) -> gateway_types::BoxFuture<'static, core::result::Result<gateway_types::ModelCatalog, gateway_types::Error>>
 pub fn gateway_types::OfflineBroker::supports_streaming(&self) -> bool
 impl core::marker::Freeze for gateway_types::OfflineBroker
@@ -985,32 +985,6 @@ impl core::marker::Unpin for gateway_types::ToolInfo
 impl core::marker::UnsafeUnpin for gateway_types::ToolInfo
 impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ToolInfo
 impl core::panic::unwind_safe::UnwindSafe for gateway_types::ToolInfo
-pub struct gateway_types::ToolSchema
-pub gateway_types::ToolSchema::description: alloc::string::String
-pub gateway_types::ToolSchema::name: alloc::string::String
-pub gateway_types::ToolSchema::parameters: serde_json::value::Value
-impl gateway_types::ToolSchema
-pub fn gateway_types::ToolSchema::description(&self) -> &str
-pub fn gateway_types::ToolSchema::name(&self) -> &str
-pub fn gateway_types::ToolSchema::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, serde_json::value::Value) -> core::result::Result<gateway_types::ToolSchema, gateway_types::Error>
-pub fn gateway_types::ToolSchema::parameters(&self) -> &serde_json::value::Value
-impl core::clone::Clone for gateway_types::ToolSchema
-pub fn gateway_types::ToolSchema::clone(&self) -> gateway_types::ToolSchema
-impl core::cmp::Eq for gateway_types::ToolSchema
-impl core::cmp::PartialEq for gateway_types::ToolSchema
-pub fn gateway_types::ToolSchema::eq(&self, &gateway_types::ToolSchema) -> bool
-impl core::fmt::Debug for gateway_types::ToolSchema
-pub fn gateway_types::ToolSchema::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for gateway_types::ToolSchema
-impl serde_core::ser::Serialize for gateway_types::ToolSchema
-pub fn gateway_types::ToolSchema::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
-impl core::marker::Freeze for gateway_types::ToolSchema
-impl core::marker::Send for gateway_types::ToolSchema
-impl core::marker::Sync for gateway_types::ToolSchema
-impl core::marker::Unpin for gateway_types::ToolSchema
-impl core::marker::UnsafeUnpin for gateway_types::ToolSchema
-impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::ToolSchema
-impl core::panic::unwind_safe::UnwindSafe for gateway_types::ToolSchema
 pub struct gateway_types::Usage
 pub gateway_types::Usage::cached_tokens: core::option::Option<u32>
 pub gateway_types::Usage::completion_tokens: u32
@@ -1074,14 +1048,14 @@ impl core::marker::UnsafeUnpin for gateway_types::VllmMetrics
 impl core::panic::unwind_safe::RefUnwindSafe for gateway_types::VllmMetrics
 impl core::panic::unwind_safe::UnwindSafe for gateway_types::VllmMetrics
 pub trait gateway_types::InferenceBroker: core::marker::Send + core::marker::Sync
-pub fn gateway_types::InferenceBroker::chat(&self, gateway_types::ModelBinding, alloc::vec::Vec<gateway_types::Message>, alloc::vec::Vec<gateway_types::ToolSchema>, gateway_types::CompletionOptions, gateway_types::Round, core::option::Option<gateway_types::PieceSink>) -> gateway_types::BoxFuture<'static, core::result::Result<alloc::boxed::Box<gateway_types::Completion>, gateway_types::Error>>
+pub fn gateway_types::InferenceBroker::chat(&self, gateway_types::ModelBinding, alloc::vec::Vec<gateway_types::Message>, alloc::vec::Vec<alloc::sync::Arc<gateway_types::ToolInfo>>, gateway_types::CompletionOptions, gateway_types::Round, core::option::Option<gateway_types::PieceSink>) -> gateway_types::BoxFuture<'static, core::result::Result<alloc::boxed::Box<gateway_types::Completion>, gateway_types::Error>>
 pub fn gateway_types::InferenceBroker::models(&self) -> gateway_types::BoxFuture<'static, core::result::Result<gateway_types::ModelCatalog, gateway_types::Error>>
 pub fn gateway_types::InferenceBroker::supports_streaming(&self) -> bool
 impl gateway_types::InferenceBroker for gateway_types::OfflineBroker
-pub fn gateway_types::OfflineBroker::chat(&self, gateway_types::ModelBinding, alloc::vec::Vec<gateway_types::Message>, alloc::vec::Vec<gateway_types::ToolSchema>, gateway_types::CompletionOptions, gateway_types::Round, core::option::Option<gateway_types::PieceSink>) -> gateway_types::BoxFuture<'static, core::result::Result<alloc::boxed::Box<gateway_types::Completion>, gateway_types::Error>>
+pub fn gateway_types::OfflineBroker::chat(&self, gateway_types::ModelBinding, alloc::vec::Vec<gateway_types::Message>, alloc::vec::Vec<alloc::sync::Arc<gateway_types::ToolInfo>>, gateway_types::CompletionOptions, gateway_types::Round, core::option::Option<gateway_types::PieceSink>) -> gateway_types::BoxFuture<'static, core::result::Result<alloc::boxed::Box<gateway_types::Completion>, gateway_types::Error>>
 pub fn gateway_types::OfflineBroker::models(&self) -> gateway_types::BoxFuture<'static, core::result::Result<gateway_types::ModelCatalog, gateway_types::Error>>
 pub fn gateway_types::OfflineBroker::supports_streaming(&self) -> bool
-pub fn gateway_types::build_request_body<M: serde_core::ser::Serialize>(&[M], core::option::Option<&[gateway_types::ToolSchema]>, &gateway_types::CompletionOptions) -> core::result::Result<serde_json::value::Value, gateway_types::Error>
+pub fn gateway_types::build_request_body<M: serde_core::ser::Serialize>(&[M], core::option::Option<&[alloc::sync::Arc<gateway_types::ToolInfo>]>, &gateway_types::CompletionOptions) -> core::result::Result<serde_json::value::Value, gateway_types::Error>
 pub fn gateway_types::coordinates(&gateway_types::SourceLoc) -> alloc::string::String
 pub fn gateway_types::escape_controls(&str, usize) -> alloc::string::String
 pub fn gateway_types::is_alias(&str) -> bool

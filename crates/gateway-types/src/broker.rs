@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::catalog::ModelCatalog;
 use crate::error::{Error, ErrorCode, make_completion_error, phrase};
 use crate::reply::{Completion, Delta};
-use crate::request::{CompletionOptions, Message, ModelBinding, ToolSchema};
+use crate::request::{CompletionOptions, Message, ModelBinding};
+use crate::tool::ToolInfo;
 
 /// A boxed, `Send` future that may borrow for `'a`, the same type as
 /// `futures::future::BoxFuture`.
@@ -139,7 +140,7 @@ pub trait InferenceBroker: Send + Sync {
         &self,
         binding: ModelBinding,
         messages: Vec<Message>,
-        tools: Vec<ToolSchema>,
+        tools: Vec<Arc<ToolInfo>>,
         options: CompletionOptions,
         round: Round,
         on_piece: Option<PieceSink>,
@@ -181,7 +182,7 @@ impl InferenceBroker for OfflineBroker {
         &self,
         _binding: ModelBinding,
         _messages: Vec<Message>,
-        _tools: Vec<ToolSchema>,
+        _tools: Vec<Arc<ToolInfo>>,
         _options: CompletionOptions,
         _round: Round,
         _on_piece: Option<PieceSink>,

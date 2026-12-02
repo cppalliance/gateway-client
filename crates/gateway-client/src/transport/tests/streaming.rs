@@ -38,8 +38,21 @@ async fn complete_sends_completion_options_and_stream_flags_on_the_wire() {
         .expect("0.0 is valid")
         .with_max_tokens(NonZeroU32::new(128).expect("128 is non-zero"))
         .with_thinking(false);
+    let tools = [Arc::new(
+        gateway_types::ToolInfo::new(
+            "fetch",
+            "Fetch a URL.",
+            serde_json::json!({ "type": "object", "properties": {} }),
+        )
+        .with_pack("web"),
+    )];
     client
-        .complete(&[Message::text(Role::User, "hi")], None, &options, |_| {})
+        .complete(
+            &[Message::text(Role::User, "hi")],
+            Some(&tools),
+            &options,
+            |_| {},
+        )
         .await
         .unwrap();
     let body = captured.lock().expect("capture lock").clone().unwrap();
@@ -49,6 +62,8 @@ async fn complete_sends_completion_options_and_stream_flags_on_the_wire() {
     assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
     assert_eq!(body["stream"], true);
     assert_eq!(body["stream_options"]["include_usage"], true);
+    assert_eq!(body["tool_choice"], "auto");
+    assert_eq!(body["tools"][0]["function"]["name"], "web_fetch");
 }
 
 #[tokio::test]
